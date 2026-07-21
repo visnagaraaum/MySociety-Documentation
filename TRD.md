@@ -2,18 +2,23 @@
 
 *Generated strictly from six source documents: `PRD.md`, `RULES.md`, `Design.md`, `MysocietyBackendArchitecture.md`, `MysocietyDatabaseDesign.md`, `MysocietyPostgresqlDrizzleSchema.md`. Nothing below invents a feature, API, table, workflow, or business rule beyond what those six documents state. Wherever a detail is not present in the source set, this document says **"Not specified in the provided documentation."** rather than guessing.*
 
+*Updated against a revised `PRD.md`/`RULES.md` (resident sub-roles — Owner-Resident, Non-Resident Owner/Landlord, Tenant-Resident — plus the Tenant Governance Dashboard, Remote Property Tax & NOC Vault, Move-In/Move-Out (NOC) Management, Amenity Rental Manager, guard Two-Way SOS broadcast, Gate Activity Monitor 90-day retention/guard-scope rule, financial maker-checker split, and the removal of mandatory legal-document uploads). `Design.md`, `MysocietyBackendArchitecture.md`, `MysocietyDatabaseDesign.md`, and `MysocietyPostgresqlDrizzleSchema.md` were not resupplied alongside this revision, so all content newly added in this pass is sourced only from `PRD.md`/`RULES.md`; any table/field/architecture-level detail those four documents would normally supply is marked **"Not specified in the provided documentation"** for the new modules rather than carried over by inference.*
+
 ---
 
 ## 1. Project Overview
 
 **Purpose:** MySociety (formerly "IN-OUT") is a Society Management SaaS that digitalizes daily operations for Indian residential societies, replacing the informal, miss-management-prone coordination between admins/residents/guards that traditional societies rely on today.
 
-**Backend Scope:** A Node.js/Express REST API backing three role-specific dashboards (Secretary/Admin, Resident, Security/Guard), multi-tenant by `society_id`, covering: onboarding, user/role management, financial ledger, invoicing, payments (Razorpay), complaints, notices/polls, community + admin-broadcast chat, live activity feed, guest/visitor management (guard-initiated approval and resident pre-registered QR), SOS alerts, emergency directory, and a cross-cutting notification hub.
+**Backend Scope:** A Node.js/Express REST API backing three role-specific dashboards (Secretary/Admin, Resident, Security Guard), multi-tenant by `society_id`, covering: onboarding (with verification/duplicate-flat/audit checks, no mandatory legal-document uploads), user/tenancy approval, financial ledger with maker-checker approval, invoicing/billing with bill routing, payments (Razorpay) with a payment edit & audit trail, complaints, notices/polls, community (Society Square) + Official Broadcast chat, gate activity monitoring (guard-scoped, 90-day retention), guest/visitor management (guard-initiated approval, resident pre-approved QR), Move-In/Move-Out (NOC) gate passes, amenity rentals, landlord tenant-governance and remote property/NOC vault, SOS alerts (including guard-broadcast alerts), emergency directory, and a cross-cutting notification hub.
+
+**Resident sub-roles (PRD.md Section 3, Section 4):** the `Resident` archetype is server-enforced into three sub-roles with distinct permissions — **Owner-Resident** (property owner residing in the society), **Non-Resident Owner / Landlord** (property owner residing elsewhere; property oversight, financials, tenant governance), and **Tenant-Resident** (active resident renting the property; daily operational amenities and gate security). Permissions are server-enforced authorization rules, not UI-only labels (PRD.md Section 4).
 
 **Objectives (from PRD):**
-- Give admin/secretary, resident, and guard each a dedicated, minimal, senior-citizen-friendly dashboard.
+- Give admin/secretary, and each resident sub-role (Owner-Resident, Landlord, Tenant-Resident), and guard, a dedicated, minimal, senior-citizen-friendly dashboard (zero nested menus, high-contrast typography, large iconography).
 - Support English, Hindi, and Gujarati throughout.
-- Replace ad hoc/manual society coordination with a structured digital workflow, specifically for guest entry, dues/payments, complaints, and notices.
+- Replace ad hoc/manual society coordination with a structured digital workflow, specifically for guest entry, dues/payments, complaints, notices, move-in/move-out, and amenity bookings.
+- Keep tenant/landlord onboarding fast and frictionless — no mandatory legal document uploads (e.g. Lease Agreements, Police Verification Certificates) — while preserving role separation between Admin, Resident, and Guard (PRD.md; RULES.md Section 2, Section 6, Section 9).
 
 **Technologies mentioned in documents (RULES.md Section 4):**
 
@@ -44,7 +49,9 @@
 *(Exactly as described in `MysocietyBackendArchitecture.md`.)*
 
 ### Modules
-`auth`, `society`, `onboarding-requests`, `user-management`, `financial-ledger`, `complaints`, `notices-polls`, `chat`, `activity-feed`, `invoices`, `sos`, `payments`, `dues`, `family-management`, `guest-management`, `notifications`, `emergency-directory`.
+`auth`, `society`, `onboarding-requests`, `user-management`, `financial-ledger`, `complaints`, `notices-polls`, `chat`, `activity-feed`, `invoices`, `sos`, `payments`, `dues`, `family-management`, `guest-management`, `notifications`, `emergency-directory`, `tenancy-governance`, `move-in-move-out`, `amenity-rental`.
+
+**Note:** `tenancy-governance` (Tenant Governance Dashboard + Remote Property Tax & NOC Vault, PRD.md Section 4-Resident Landlord X/XI), `move-in-move-out` (Move-In/Move-Out NOC Management, gate-pass request, and truck scanning, PRD.md Sections 4A.X, 4-Resident Tenant XIII, 4-Guard V), and `amenity-rental` (Amenity Rental Manager, PRD.md Section 4A.XI) are modules required by the PRD's described features; their internal folder/file breakdown is **not specified in the provided documentation** (no Backend Architecture update was supplied for these), so they are listed here following the same one-folder-per-domain convention as the other modules, without inventing internal structure beyond that convention.
 
 ### Layer Architecture / Folder Responsibilities
 
@@ -158,10 +165,28 @@ Central error-handling middleware in Express — all thrown errors funnel throug
 | 56 | notifications | List Notifications | GET | `/notifications` | Resident/guard views notification hub | Yes | Admin, Resident, Guard | `notifications` |
 | 57 | notifications | Mark Notification Read | PATCH | `/notifications/:notificationId/read` | Recipient marks a notification read | Yes | Admin, Resident, Guard | `notifications` |
 | 58 | emergency-directory | List Emergency Contacts | GET | `/emergency-contacts` | View nearest emergency services (society + platform default) | Yes | Admin, Resident, Guard | `emergency_contacts` |
+| 59 | tenancy-governance | Link Tenant | POST | `/tenancy/link` | Landlord links a registered Tenant to their flat (PRD.md Section 4-Resident Landlord X) | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 60 | tenancy-governance | View Tenant Link | GET | `/tenancy/link/:linkId` | Landlord views tenant basic contact info and lease duration | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 61 | tenancy-governance | Unlink Tenant / Terminate Lease | PATCH | `/tenancy/link/:linkId/terminate` | Landlord unlinks tenant / terminates lease — stateful transition with effective date, explicit landlord approval, authenticated action logging, historical record preserved | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 62 | tenancy-governance | Digital Rental Onboarding | POST | `/tenancy/rental-onboarding` | Tenant inputs basic tenancy details and links profile to Landlord's account, no legal document uploads required (PRD.md Section 4-Resident Tenant XII) | Yes | Tenant-Resident | Not specified in the provided documentation |
+| 63 | tenancy-governance | Upload NOC Vault Document | POST | `/tenancy/noc-vault` | Landlord securely stores property deeds, share certificates, tax receipts (PRD.md Section 4-Resident Landlord XI) | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 64 | tenancy-governance | List/Download NOC Vault Documents | GET | `/tenancy/noc-vault` | Landlord views/downloads vault contents; all downloads and vault accesses audited | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 65 | tenancy-governance | Remote NOC Approval / Co-Sign | POST | `/tenancy/noc-vault/:documentId/approve` | Landlord's explicit authenticated approval for remote NOC / Move-Out Gate Pass co-signing; historical gate-pass records preserved | Yes | Non-Resident Owner (Landlord) | Not specified in the provided documentation |
+| 66 | move-in-move-out | Request Move-In/Move-Out Gate Pass | POST | `/move-pass` | Owner-Resident/Tenant requests a digital Gate Pass for moving day, specifying date, moving company, vehicle number (PRD.md Sections 4A.X, 4-Resident Tenant XIII) | Yes | Owner-Resident, Tenant-Resident | Not specified in the provided documentation |
+| 67 | move-in-move-out | List/Get Move Gate Pass | GET | `/move-pass` / `/move-pass/:passId` | View own gate pass requests / status; Admin views all | Yes | Admin, Owner-Resident, Non-Resident Owner (Landlord), Tenant-Resident | Not specified in the provided documentation |
+| 68 | move-in-move-out | Approve/Reject Move Gate Pass (NOC) | PATCH | `/move-pass/:passId/decision` | Admin (and Landlord, for tenant move-out) reviews and approves the digital Gate Pass; requires clearing pending maintenance dues and issuing a digital NOC before approval | Yes | Admin, Non-Resident Owner (Landlord — tenant move-out only) | Not specified in the provided documentation |
+| 69 | move-in-move-out | Scan Move-In/Move-Out Truck Pass | POST | `/move-pass/scan` | Guard scans the tenant/owner's Move-In/Out Gate Pass QR; indicates whether the Admin NOC is Approved (PRD.md Section 4-Guard V) | Yes | Guard | Not specified in the provided documentation |
+| 70 | amenity-rental | Create Amenity | POST | `/amenities` | Admin creates a bookable society asset (Clubhouse, Guest Rooms, Party Lawn, Tennis Courts) with rates, deposits, usage rules (PRD.md Section 4A.XI) | Yes | Admin | Not specified in the provided documentation |
+| 71 | amenity-rental | List Amenities | GET | `/amenities` | View bookable amenities and their rates/rules | Yes | Admin, Owner-Resident, Tenant-Resident | Not specified in the provided documentation |
+| 72 | amenity-rental | Book Amenity | POST | `/amenities/:amenityId/bookings` | Owner-Resident/Tenant-Resident books an amenity slot (PRD.md Section 4 Resident Sub-Role Matrix — Non-Resident Owner not eligible) | Yes | Owner-Resident, Tenant-Resident | Not specified in the provided documentation |
+| 73 | amenity-rental | List/Get Amenity Bookings | GET | `/amenities/:amenityId/bookings` / `/amenities/bookings/:bookingId` | View own bookings / admin views all | Yes | Admin, Owner-Resident, Tenant-Resident | Not specified in the provided documentation |
+| 74 | sos | Guard Broadcast Emergency Alarm | POST | `/sos/broadcast` | Guard manually broadcasts a campus-wide or block-specific emergency alarm (e.g. fire, security breach) to all resident dashboards (PRD.md Section 4-Guard VI) | Yes | Guard | Not specified in the provided documentation |
 
 **Notes on scope boundaries (per the strict "do not invent" rule):**
 - No API is listed for **vendor directory** or **staff attendance** — these appear only in RULES.md Section 11 "Known Gaps to Track" with zero feature detail, and are explicitly marked out of scope in Database Design §1.5/§14.7.
 - The Design.md "Pop for Guest Approval" modal's UI states (initial/pending/success/failure, duplicate-click prevention, focus management, 5-minute cached-result window for duplicate guard requests) are **client-side/UI behaviors of API #52** and are documented in Section 4 and Section 8 below, not separate APIs.
+- APIs #59–74 (`tenancy-governance`, `move-in-move-out`, `amenity-rental`, and the guard SOS broadcast) are new modules/endpoints required by the updated PRD.md (Sections 3, 4, 4A.X–XI, 4-Resident Landlord/Tenant specialized features, 4-Guard V–VI). No Database Design or Backend Architecture update accompanied this PRD revision, so their **database table names are "Not specified in the provided documentation"** rather than invented — table names for these features must be confirmed against a schema-design pass before implementation, consistent with RULES.md Section 8's rule that the schema not be changed/extended without explicit confirmation.
+- The **Universal QR Access Scanner** (API #55, `Scan Guest QR`) now also validates Amenity Booking passes per PRD.md Section 4-Guard IV ("read resident-generated Pre-Approved Guest QR codes and Amenity Booking passes"); the amenity-booking scan path reuses this endpoint's contract until a schema pass distinguishes the two QR payload types, which is **not specified in the provided documentation**.
 
 ---
 
@@ -302,9 +327,16 @@ Central error-handling middleware in Express — all thrown errors funnel throug
 
 ### 4.11 `sos`
 
-**POST `/sos`** — Resident or guard triggers an SOS alert (PRD.md Sections 4A.VIII, 4-Resident.IV, 4-Guard.V). Inserts `sos_alerts` (status=`active`). Never deleted (safety audit record — Database Design §4.23).
+**POST `/sos`** — Resident or guard triggers an SOS alert (PRD.md Sections 4A.VIII, 4-Resident.IV, 4-Guard.VI). Inserts `sos_alerts` (status=`active`). Never deleted (safety audit record — Database Design §4.23). One-tap SOS panic button simultaneously sounds an alarm on the Guard dashboard, alerts the Admin, and notifies emergency family contacts (PRD.md Section 4-Resident IV).
 **GET `/sos`** — Admin/guard view active or resolved alerts (Database Design §10.1: Guard can "read/acknowledge"; Admin can "read/resolve all").
 **PATCH `/sos/:alertId`** — Acknowledge/resolve; sets `resolved_by`, `resolved_at`.
+
+**POST `/sos/broadcast`**
+- **Purpose:** Guard manually broadcasts a campus-wide or block-specific emergency alarm (e.g. fire, security breach) to all resident dashboards — a two-way SOS capability distinct from a resident-triggered SOS (PRD.md Section 4-Guard VI).
+- **Authorization:** Guard only.
+- **Database Operations:** Not specified in the provided documentation — whether this reuses `sos_alerts` with a `source=guard_broadcast` distinction or a separate table is not given by any source document.
+- **Realtime:** SOS ping/broadcast events via Socket.IO/`ws` (RULES.md Section 4), delivered to all resident dashboards in the society (or block, if block-specific).
+
 **Realtime:** SOS ping events via Socket.IO/`ws` (RULES.md Section 4).
 
 ### 4.12 `payments`
@@ -374,10 +406,49 @@ CRUD for `family_members` (full name, relation, age, phone) and `vehicles` (plat
 **GET `/guests/pre-register`** — Resident's own list.
 
 **POST `/guests/scan`**
-- **Purpose:** Guard scans the guest's QR code; if valid, the guest is entered (PRD.md Section 4-Guard.IV).
+- **Purpose:** Guard scans the guest's QR code, or an Amenity Booking pass, and validates the timestamp without requiring phone calls; if valid, the guest/booking is logged (PRD.md Section 4-Guard.IV, updated to include Amenity Booking passes).
 - **Business Logic/Edge Case:** A QR scanned after expiry must fail at the read path, not depend on the guard remembering the expiry (Database Design §1.6). `used_at` is set on first successful scan, making the token single-use.
-- **Database Operations:** Read + update `guests` (`used_at`); insert `gate_activity_logs` (`guest_id` set, `approval_request_id` null).
+- **Database Operations:** Read + update `guests` (`used_at`); insert `gate_activity_logs` (`guest_id` set, `approval_request_id` null). Amenity-booking-pass scan path's database operations are **not specified in the provided documentation** (no `amenity_bookings` schema has been supplied).
 - **Constraints:** Unique `qr_token` for O(1) scan validation lookup (Database Design §12).
+
+### 4.18 `tenancy-governance`
+
+*New module required by PRD.md Section 4-Resident Landlord X/XI and Section 4-Resident Tenant XII. No Database Design/Backend Architecture update accompanied this PRD revision — table names, exact field lists, and DB-level constraints for this module are **not specified in the provided documentation**; only the business behavior below is drawn directly from PRD.md/RULES.md.*
+
+**POST `/tenancy/link`** — Landlord links a registered Tenant to their flat; views tenant basic contact info and lease duration (PRD.md Section 4-Resident Landlord X).
+**PATCH `/tenancy/link/:linkId/terminate`**
+- **Purpose:** Tenant unlinking and lease termination.
+- **Business Rule:** This is a stateful transition — requires an effective date, explicit landlord approval, authenticated action logging, and preservation of historical tenant linkage records (PRD.md Section 4-Resident Landlord X). The prior link record must not be deleted, only superseded/marked terminated, so history is preserved.
+**POST `/tenancy/rental-onboarding`** — Tenant's dedicated setup workflow: inputs basic tenancy details, links profile to the Landlord's account for rapid verification and immediate access; no legal document uploading required (PRD.md Section 4-Resident Tenant XII; PRD.md removed-uploads note; RULES.md Section 2, Section 6, Section 9).
+**POST `/tenancy/noc-vault`** — Landlord's secure storage for property deeds, society share certificates, tax receipts (PRD.md Section 4-Resident Landlord XI).
+**GET `/tenancy/noc-vault`** — Landlord views/downloads vault contents. **Business Rule:** All downloads and vault accesses are audited (PRD.md Section 4-Resident Landlord XI).
+**POST `/tenancy/noc-vault/:documentId/approve`**
+- **Purpose:** Remote NOC approvals and Move-Out Gate Pass co-signing.
+- **Business Rule:** Requires explicit authenticated approval, preserves historical gate-pass records, and enforces vault access boundaries (PRD.md Section 4-Resident Landlord XI).
+
+### 4.19 `move-in-move-out`
+
+*New module required by PRD.md Sections 4A.X, 4-Resident Tenant XIII, 4-Guard V. Database schema for this module is **not specified in the provided documentation**.*
+
+**POST `/move-pass`**
+- **Purpose:** Owner-Resident or Tenant-Resident requests a digital Gate Pass for packer-and-mover trucks by specifying the date, moving company details, and vehicle number (PRD.md Sections 4A.X, 4-Resident Tenant XIII).
+- **Business Rule:** No tenant or owner can move large furniture out of the premises without clearing pending maintenance dues and obtaining a digital No Objection Certificate (NOC) (PRD.md Section 4A.X).
+**GET `/move-pass`** / **GET `/move-pass/:passId`** — Requester views own requests/status; Admin (and Landlord, for tenant move-out approval) views all relevant requests.
+**PATCH `/move-pass/:passId/decision`**
+- **Purpose:** Admin reviews and approves the digital Gate Pass, issuing the NOC; Landlord approves tenant move-out specifically (PRD.md Section 4 Resident Sub-Role Matrix — "Allowed (approve tenant move-out)").
+- **Business Logic:** Once approved, a QR code is generated for the moving truck (PRD.md Section 4-Resident Tenant XIII).
+**POST `/move-pass/scan`**
+- **Purpose:** Guard's dedicated scanner mode to verify shifting vehicles — scans the tenant/owner's Move-In/Out Gate Pass QR and clearly indicates whether the Admin NOC is Approved, preventing unauthorized shifting or property damage (PRD.md Section 4-Guard V).
+
+### 4.20 `amenity-rental`
+
+*New module required by PRD.md Section 4A.XI. Database schema for this module is **not specified in the provided documentation**.*
+
+**POST `/amenities`** — Admin creates bookable society assets (Clubhouse, Guest Rooms, Party Lawn, Tennis Courts); defines hourly/daily rental rates, cleaning deposits, and usage rules (PRD.md Section 4A.XI).
+**GET `/amenities`** — View amenities and their rates/rules.
+**POST `/amenities/:amenityId/bookings`**
+- **Authorization:** Owner-Resident and Tenant-Resident only — Non-Resident Owner (Landlord) is explicitly "Not eligible" per the PRD's Resident Sub-Role Dashboard Matrix (PRD.md Section 4).
+**GET `/amenities/:amenityId/bookings`** / **GET `/amenities/bookings/:bookingId`** — View own bookings; Admin views all.
 
 ### 4.16 `notifications`
 
@@ -403,22 +474,27 @@ CRUD for `family_members` (full name, relation, age, phone) and `vehicles` (plat
 
 ## 6. Authorization Matrix
 
-*(Directly from Database Design §10.1, mapped onto the API modules above.)*
+*(Base rows directly from Database Design §10.1, mapped onto the API modules above. Resident sub-role columns and new-module rows are derived from PRD.md Section 4's "Resident Sub-Role Dashboard Matrix," which is explicit that these permissions are server-enforced authorization rules, not UI-only labels — cells not covered by that matrix retain the Database Design §10.1 flat "Resident" behavior for all three sub-roles unless PRD.md Section 4 states otherwise.)*
 
-| Resource / Module | Admin | Resident | Guard |
-|---|---|---|---|
-| `financial-ledger` | CRUD (own society) | No access | No access |
-| `invoices` / `payments` | CRUD (own society) | Read own only | No access |
-| `complaints` | Read all, update status | Read all, create own | No access |
-| `notices-polls` | CRUD | Read, vote | Read (if relevant) |
-| `chat` (community channel) | R/W | R/W | R/W (if included as member) |
-| `chat` (admin-broadcast channel) | R/W | Read only | Read only |
-| `guest-management` (`guests`) | Read all (society) | CRUD own | Read (for scanning) |
-| `guest-management` (`guest_approval_requests`) | Read all | Respond to own | Create |
-| `activity-feed` (`gate_activity_logs`) | Read all | Read own visitors | Create, read own-society |
-| `sos` | Read/resolve all | Create, read own | Create, read/acknowledge |
-| `user-management` (`society_members` roster) | CRUD | Read own row only | Read own row only |
-| Audit logs | Read own society | No access | No access |
+| Resource / Module | Admin | Owner-Resident | Non-Resident Owner (Landlord) | Tenant-Resident | Guard |
+|---|---|---|---|---|---|
+| `financial-ledger` | CRUD (own society), split into ledger-entry vs. bank-account admin roles with maker-checker approval | No access | No access | No access | No access |
+| `invoices` / `payments` | CRUD (own society) | Read own, pay | Read own, pay or track tenant payments | Read own, pay if routed by landlord | No access |
+| `complaints` | Read all, update status | Read all, create own | Read all, create own | Read all, create own | No access |
+| `notices-polls` — AGM voting (binding) | CRUD | Allowed | Allowed | **Not eligible** | Read (if relevant) |
+| `notices-polls` — opinion polls (non-binding) | CRUD | Allowed | Allowed | Allowed | Read (if relevant) |
+| `chat` (Society Square / community channel) | R/W | R/W | **Read-only / broadcast-only** | R/W | R/W (if included as member) |
+| `chat` (Official Broadcast channel) | R/W | Read only | Read only | Read only | Read only |
+| `guest-management` (`guests` / QR Gate Pass generation) | Read all (society) | Own flat visitors | When landlord-authorized, for owned property | Own flat visitors, subject to landlord/Admin approval | Read (for scanning) |
+| `guest-management` (`guest_approval_requests`) | Read all | Respond to own | — (property oversight only) | Respond to own | Create |
+| `activity-feed` / Gate Activity Monitor (`gate_activity_logs`) | Read all (broader reports) | Read own flat + society visitor events | Read own property visitor events (broader reports) | Read own flat visitor events | Create, read only assigned gate + current operational window; 90-day retention, all searches/exports/access audited |
+| `sos` / Emergency Directory | Read/resolve all | Allowed (create, read own) | **Not eligible** | Allowed (create, read own) | Create, read/acknowledge, and broadcast campus-wide/block-specific alarms |
+| `amenity-rental` | CRUD | Allowed | **Not eligible** | Allowed | No access |
+| `move-in-move-out` (NOC) | Review/approve all | Allowed (request pass) | Allowed (approve tenant move-out) | Allowed (request pass for moving day) | Scan/verify only (Truck Scanner) |
+| `tenancy-governance` (Tenant Onboarding & Profile Linking) | — | **Not eligible** | Allowed (approve/link tenant data) | Allowed (submit basic tenancy details) | No access |
+| `tenancy-governance` (NOC Vault) | — | No access | Allowed (owner only) | No access | No access |
+| `user-management` (`society_members` roster) | CRUD | Read own row only | Read own row only | Read own row only | Read own row only |
+| Audit logs | Read own society | No access | No access | No access | No access |
 
 ---
 
@@ -476,6 +552,17 @@ CRUD for `family_members` (full name, relation, age, phone) and `vehicles` (plat
 19. Every auth payload must carry role + society ID (RULES.md Section 4).
 20. Two simultaneous decisions on the same guest-approval request must resolve to one authoritative status via optimistic concurrency (`version` column), not last-write-wins (Database Design §1.6, §4.21).
 21. Financial, safety (`sos_alerts`), and audit records (`payments`, `audit_logs`, `complaint_status_history`, `gate_activity_logs`) are never hard-deleted (Database Design §10.5).
+22. No mandatory legal document uploads (e.g. Lease Agreements, Police Verification Certificates) may be required as part of tenant/landlord approval or onboarding — removed to keep onboarding fast and frictionless while still preserving role separation between Admin, Resident, and Guard (PRD.md preamble; RULES.md Sections 2, 6, 9).
+23. Resident sub-role permissions (Owner-Resident, Non-Resident Owner/Landlord, Tenant-Resident) are server-enforced authorization rules, not UI-only labels (PRD.md Section 4; RULES.md Section 1).
+24. Non-Resident Owner (Landlord) is **not eligible** for Amenity Rentals or Local Emergency Directory & SOS, is **read-only/broadcast-only** in Community Chat, and cannot perform Tenant Onboarding & Profile Linking as anything other than the approving/linking party (PRD.md Section 4).
+25. Tenant-Resident is **not eligible** for AGM Voting (Binding), though eligible for non-binding Opinion Polls (PRD.md Section 4).
+26. Guard access to gate activity is limited to the assigned gate and current operational window only; Administrators and landlords may view broader activity reports (PRD.md Section 4A.VI, Section 4-Guard.III; RULES.md Section 3).
+27. Gate logs are retained for 90 days and deleted afterward; all searches, exports, and access to logs are audited (PRD.md Section 4A.VI, Section 4-Guard.III; RULES.md Sections 3, 9).
+28. Financial ledger-entry management is separated from bank-account administration; least-privilege roles and maker-checker approval are required for financial changes; every edit/correction produces an immutable audit history with versioned correction records (PRD.md Section 4A.II; RULES.md Section 3).
+29. Tenant unlinking and lease termination are stateful transitions requiring effective dates, explicit landlord approval, authenticated action logging, and preservation of historical tenant linkage records (PRD.md Section 4-Resident Landlord X).
+30. Remote NOC approvals and Move-Out Gate Pass co-signing (via the Landlord's NOC Vault) require explicit authenticated approval, preserve historical gate-pass records, and enforce vault access boundaries; all downloads and vault accesses are audited (PRD.md Section 4-Resident Landlord XI).
+31. No tenant or owner may move large furniture out of the premises without clearing pending maintenance dues and obtaining a digital NOC via the Move-In/Move-Out Gate Pass flow (PRD.md Section 4A.X).
+32. Guard's Two-Way SOS system allows manual broadcast of a campus-wide or block-specific emergency alarm to all resident dashboards, in addition to acknowledging resident-triggered SOS alerts (PRD.md Section 4-Guard.VI).
 
 ---
 
@@ -575,6 +662,8 @@ See Section 11 (Performance Constraints) below — full detail is identical acro
 
 **Rollback conditions:** Not explicitly enumerated in the source documents beyond the general rule that any multi-table write uses a database transaction (RULES.md Section 5) — i.e., if any statement in a listed "Yes" transaction fails, the entire operation rolls back. No document specifies per-API custom rollback logic beyond this general rule.
 
+**New modules (`tenancy-governance`, `move-in-move-out`, `amenity-rental`) and the guard SOS broadcast:** table/transaction detail is **not specified in the provided documentation** — no Database Design update accompanied this PRD revision for these features. RULES.md Section 5's general rule (any operation writing to more than one table uses a database transaction) still applies once their schema is confirmed — e.g. Move Gate Pass approval (dues-check + NOC issuance + QR generation) and tenant unlink/termination (link-record update + audit log) both read as multi-table writes by description, even though the exact tables are unspecified.
+
 ---
 
 ## 12. Error Handling
@@ -611,6 +700,8 @@ See Section 11 (Performance Constraints) below — full detail is identical acro
 - **Password policy:** Min 8 chars, 1 number, 1 special character — flagged as a business rule pending confirmation of whether password auth is even used (Database Design §4.2).
 - **Payment data:** Must flow entirely through Razorpay; never store raw card/bank details (RULES.md Section 9).
 - **Env/secrets:** Never stored in code or the repo — env vars only, `.env` never committed (RULES.md Section 6).
+- **NOC Vault access boundaries:** The Landlord's Remote Property Tax & NOC Vault enforces vault access boundaries, and all downloads and vault accesses are audited (PRD.md Section 4-Resident Landlord XI). Exact boundary/audit mechanics are **not specified in the provided documentation**.
+- **Gate activity log access:** Guard access is limited to the assigned gate and current operational window only; Admin/landlord broader-report access, the 90-day retention/deletion, and audit-on-search/export/access are explicit PRD/RULES rules (PRD.md Section 4A.VI; RULES.md Sections 3, 9).
 
 ---
 
@@ -622,6 +713,8 @@ See Section 11 (Performance Constraints) below — full detail is identical acro
 - Sensitive values (`qr_token`, Razorpay identifiers) must not be logged in full/plaintext (Database Design §10.2).
 - Admin reads of sensitive resident data (DPDP-sensitive fields) are logged via `audit_logs` (Database Design §10.2).
 - BullMQ job failures need a dead-letter/failure log so async work doesn't vanish silently (RULES.md Section 7).
+- All downloads and accesses to the Landlord's NOC Vault must be audited (PRD.md Section 4-Resident Landlord XI).
+- All searches, exports, and access to Gate Activity Monitor / Daily Gate Activity Log entries must be audited (PRD.md Section 4A.VI, Section 4-Guard.III).
 
 ---
 
@@ -704,6 +797,12 @@ All of the above notification dispatch (and any WhatsApp/email/PDF work triggere
 15. Required HTTP headers (auth token header name, API version header, etc.) — not specified.
 16. Exact HTTP status code mapping per error class — not specified.
 17. Vendor directory and staff attendance — named only in RULES.md's "Known Gaps to Track" list, with zero feature/field/table detail anywhere; out of scope for this TRD as for the schema documents.
+18. Database tables, exact field lists, constraints, and indexes for the three new modules (`tenancy-governance`, `move-in-move-out`, `amenity-rental`) — not specified in the provided documentation; no Database Design/Drizzle Schema update accompanied this PRD revision.
+19. Whether the resident sub-role (Owner-Resident / Non-Resident Owner / Tenant-Resident) is stored as a distinct enum/column on `society_members` or derived some other way — not specified in the provided documentation.
+20. Whether the Guard "Two-Way SOS" broadcast (`/sos/broadcast`) reuses the existing `sos_alerts` table (e.g. with a `source` or `scope` column) or requires a new table — not specified in the provided documentation.
+21. Whether the Amenity Booking QR pass reuses the `guests.qr_token` mechanism or requires its own signed-token table — not specified in the provided documentation.
+22. Exact effective-date/state-machine fields for tenant unlinking/lease termination (`tenancy-governance`) — PRD.md states the transition must be stateful with an effective date and historical preservation, but gives no field names or states beyond that.
+23. Exact NOC/dues-clearing check logic for Move-In/Move-Out Gate Pass approval (which "pending maintenance dues" block approval, and how) — not specified in the provided documentation.
 
 ---
 
@@ -722,6 +821,10 @@ All of the above notification dispatch (and any WhatsApp/email/PDF work triggere
 11. What are the actual file upload limits/allowed types for attachments (receipts, notice documents)?
 12. What is the required uniform success-response envelope shape, to sit alongside the already-specified error shape?
 13. Are vendor directory and staff attendance planned for a future phase, and if so, when should their own PRD/design pass happen?
+14. What are the database tables/fields for `tenancy-governance` (tenant links, NOC vault documents), `move-in-move-out` (gate passes), and `amenity-rental` (amenities, bookings) — is a Database Design pass planned for these three new modules before Phase build-out reaches them?
+15. Is the resident sub-role (Owner-Resident / Non-Resident Owner / Tenant-Resident) a new column/enum on `society_members`, and does it require a schema migration, given RULES.md Section 8's rule that schema changes need explicit confirmation before being made?
+16. Does the Guard's campus-wide/block-specific SOS broadcast reuse `sos_alerts`, and if so, what distinguishes a guard-broadcast alert from a resident-triggered one at the data level?
+17. Does the Universal QR Access Scanner's Amenity Booking pass validation reuse the `guests.qr_token` signed-token mechanism, or does `amenity-rental` need its own QR/token scheme?
 
 ---
 
@@ -751,6 +854,17 @@ All of the above notification dispatch (and any WhatsApp/email/PDF work triggere
 | Async work never blocks response (RULES §5) | Finance, Notices, Payments, Guest-management APIs | — | Notifications/receipts/PDF/WhatsApp/email via BullMQ | — |
 | Central error handling (RULES §7) | All APIs | — | Typed error classes → uniform JSON error shape | `{ error: { code, message } }` |
 | DPDP compliance (RULES §9) | Family/vehicle, guest-management APIs | `family_members`, `vehicles`, `guests` | Retention window for guest/visitor data (90-day placeholder, unresolved) | — |
+| No mandatory legal document uploads (PRD.md preamble; RULES §2, §6, §9) | Resident/Guard join request, Digital Rental Onboarding | `society_members` | Onboarding fast/frictionless; role separation preserved | — |
+| Resident sub-role permission matrix (PRD.md §4) | All resident-facing APIs | `society_members` (sub-role field — not specified) | Server-enforced authorization, not UI-only | Not specified in the provided documentation |
+| Financial ledger maker-checker + bank-account admin split (PRD.md §4A.II; RULES §3) | Create/Update Ledger Entry | `financial_ledger_entries`, `audit_logs` | Least-privilege roles; immutable audit history; versioned corrections | Not specified in the provided documentation |
+| Gate Activity Monitor — guard scope + 90-day retention (PRD.md §4A.VI, §4-Guard.III; RULES §3, §9) | List Activity Feed | `gate_activity_logs`, `audit_logs` | Guard limited to assigned gate/window; logs deleted after 90 days; searches/exports audited | Not specified in the provided documentation |
+| Move-In/Move-Out (NOC) Management (PRD.md §4A.X, §4-Resident Tenant XIII, §4-Guard.V) | Request/Approve/Scan Move Gate Pass | Not specified in the provided documentation | Dues must clear before NOC; QR generated on approval; Guard verifies NOC-approved status | Not specified in the provided documentation |
+| Amenity Rental Manager (PRD.md §4A.XI) | Create/List/Book Amenity | Not specified in the provided documentation | Landlord not eligible to book; rates/deposits/usage rules defined by Admin | Not specified in the provided documentation |
+| Tenant Governance Dashboard (PRD.md §4-Resident Landlord X) | Link/Unlink Tenant | Not specified in the provided documentation | Unlink/termination is a stateful transition with effective date, approval, audit log, history preserved | Not specified in the provided documentation |
+| Remote Property Tax & NOC Vault (PRD.md §4-Resident Landlord XI) | Upload/List/Approve NOC Vault Document | Not specified in the provided documentation | Explicit authenticated approval; vault access boundaries enforced; all downloads/accesses audited | Not specified in the provided documentation |
+| Digital Rental Onboarding (PRD.md §4-Resident Tenant XII) | Digital Rental Onboarding | Not specified in the provided documentation | Rapid verification, no legal-document uploads | Not specified in the provided documentation |
+| Two-Way SOS — guard broadcast (PRD.md §4-Guard.VI) | Guard Broadcast Emergency Alarm | `sos_alerts` (broadcast source — not specified) | Manual campus-wide/block-specific alarm to all resident dashboards | Not specified in the provided documentation |
+| Amenity Booking QR scanning (PRD.md §4-Guard.IV) | Scan Guest QR (extended) | Not specified in the provided documentation | Scanner also validates Amenity Booking passes, not just guest QR | Not specified in the provided documentation |
 
 ---
 

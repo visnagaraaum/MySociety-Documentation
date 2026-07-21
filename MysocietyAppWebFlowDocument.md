@@ -1,800 +1,316 @@
-# MySociety — App Web Flow Document
-
-*Production-Ready App Web Flow Document. Single source of truth for developers, UI/UX designers, QA, backend/frontend engineers, testers, and product managers.*
-
-**Source documents (the only source of truth):** `RULES.md`, `PRD.md`, `MysocietyPostgresqlDrizzleSchema.md`, `MysocietyDatabaseDesign.md`, `MysocietyBackendArchitecture.md`, `TRD.md`, `Design.md`.
-
-**Governing rule:** Nothing below invents a screen, feature, workflow, role, business rule, API, or database behavior beyond what the seven source documents state. Wherever a detail is missing, this document says exactly **"Not specified in the provided documentation."**
-
-> **Note on source integrity:** One source file (`MysocietyBackendArchitecture.md`) contains a stray, out-of-context line ("hello world bro") appended after its Appendix. This is not a requirement, rule, feature, or instruction and has been excluded from this document as noise, not as a source fact.
+# MySociety — User Flow & Navigation Document
 
 ---
 
-## 1. Application Overview
+## 1. Document Objective
 
-**Purpose:** MySociety (formerly "IN-OUT") is a Society Management SaaS that digitalizes daily operations for Indian residential societies, replacing the informal, miscommunication-prone way admins, residents, and guards currently coordinate (RULES.md §1; PRD.md §1–2).
-
-**Users (Target Audience):** Indian residential societies still using traditional/manual management methods. Named competitors: MyGate, NoBrokerHood, ApnaComplex, ADDA (RULES.md §1).
-
-**Goals (from PRD.md §1–2, RULES.md §1):**
-- Give each of the three user roles a dedicated, minimal, senior-citizen-friendly dashboard.
-- Support three languages: English, Hindi, Gujarati — Gujarati is called out as a key regional differentiator (RULES.md §10).
-- Replace ad hoc coordination with structured digital workflows for guest entry, dues/payments, complaints, and notices.
-
-**Major Modules (MysocietyBackendArchitecture.md §2; TRD.md §1):** `auth`, `society`, `onboarding-requests`, `user-management`, `financial-ledger`, `complaints`, `notices-polls`, `chat`, `activity-feed`, `invoices`, `sos`, `payments`, `dues`, `family-management`, `guest-management`, `notifications`, `emergency-directory`.
-
-**Overall Navigation:** Every user role reaches a **role-specific dashboard** after authentication and role selection; from the dashboard, a fixed set of top-bar controls (Home, Profile, Notification, Chat/Community) and a per-screen Back button govern navigation (Design.md §3). The application deliberately avoids one shared, role-branching dashboard component in favor of role-specific route/component trees (RULES.md §6), keeping the experience simple for each role.
+This document describes user navigation, screen hierarchy, screen-to-screen transitions, feature flow, role-wise journeys, UI interaction flow, frontend routing, and state transitions for MySociety, a Society Management SaaS application digitizing daily operations for Indian residential societies. It is derived entirely from `PRD.md`, `RULES.md`, and `TRD.md` and is intended as a shared reference for Frontend Developers, UI/UX Designers, Backend Developers, QA Engineers, and Product Managers.
 
 ---
 
 ## 2. User Roles
 
-Three roles are named across the source documents; no others exist.
+The platform has three primary user archetypes, each with a dedicated dashboard, with specialized sub-routing for residents:
 
-### 2.1 Secretary / Admin
-- **Responsibilities:** Society setup; invite/approve users; manage the financial ledger; manage complaints; create notices/polls; moderate the admin-broadcast chat channel; view the activity feed; generate invoices; manage SOS/emergency directory; edit/correct payments (PRD.md §4A).
-- **Permissions (Database Design §10.1 / TRD.md §6):** Full CRUD on `financial_ledger_entries`, `invoices`, `payments` (own society); read all + update status on `complaints`; CRUD on `notices`/`polls`; read/write on both chat channels; read all `guests`/`guest_approval_requests`; read all `gate_activity_logs`; read/resolve all `sos_alerts`; CRUD on the `society_members` roster; read own society's `audit_logs`.
-- **Accessible Features:** All items listed under PRD.md §4A (I–IX).
-- **Restricted Features:** None documented as restricted to Admin — Admin is the highest-privilege role in every access-control table provided.
+1. **Secretary / Admin** (Society Management Committee)
+2. **Resident**, split into three server-enforced sub-roles:
+   - **Owner-Resident** — property owner residing in the society.
+   - **Non-Resident Owner (Landlord)** — property owner residing elsewhere; focused on property oversight, financials, and tenant governance.
+   - **Tenant-Resident** — active resident renting the property; focused on daily operational amenities and gate security.
+3. **Security Guard** (Gate & Patrol Staff)
 
-### 2.2 Resident
-- **Responsibilities:** Pay bills, manage family/vehicle details, raise complaints, respond to guest requests, pre-register guests, participate in chat and polls (PRD.md §4-Resident).
-- **Permissions:** No access to the financial ledger; read own invoices/payments only; read all complaints, create own; read notices/polls and vote; read/write in the community chat channel, read-only in the admin-broadcast channel; CRUD own `guests` (pre-registration); respond to own `guest_approval_requests`; read own `gate_activity_logs` (own visitors); create SOS, read own; read/write own row in the roster (Database Design §10.1).
-- **Accessible Features:** All items listed under PRD.md §4-Resident (I–VIII).
-- **Restricted Features:** Financial ledger (no access); admin-broadcast channel posting (read-only); complaint status changes (view only, cannot change status); roster CRUD (own row only).
+Resident sub-role permissions are server-enforced authorization rules, not UI-only labels — the same "Resident" login routes to a different feature set depending on sub-role.
 
-### 2.3 Security / Guard
-- **Responsibilities:** Log guest arrivals and destinations, scan pre-registered guest QR codes, maintain the activity/directory log, raise/view SOS alerts, view the emergency directory (PRD.md §4-Guard).
-- **Permissions:** No access to financial ledger, invoices/payments, complaints, or notices/polls beyond "read (if relevant)" for notices; read/write in chat only "if included as member" (Database Design §10.1 — conditional, not guaranteed); can create `guest_approval_requests`; can read `guests` (for scanning) and look up `vehicles` by plate number; create + read own-society `gate_activity_logs`; create SOS and read/acknowledge SOS; read own row in the roster.
-- **Accessible Features:** All items listed under PRD.md §4-Guard (I–VI).
-- **Restricted Features:** Financial ledger, invoices/payments, complaint management, notice/poll creation — no access documented.
+All dashboards must be minimal, functional, and senior-citizen friendly: high-contrast typography, large iconography, clear button affordances, and zero nested menus.
 
 ---
 
-## 3. Global Application Flow
+## 3. Navigation Structure
 
-```
-App Launch
-   ↓
-Authentication (Login)
-   ↓
-Role Identification (Select Role)
-   ↓
-   ├─ New Admin → New Society Setup → Admin Dashboard
-   ├─ Resident (new) → Society Name Entry → Join Request → Pending Admin Approval → Resident Dashboard
-   └─ Guard (new) → Society Name Entry → Join Request → Pending Admin Approval → Guard Dashboard
-   ↓
-Dashboard (role-specific)
-   ↓
-Modules (feature areas reachable from the dashboard)
-   ↓
-Actions (create/read/update/approve/etc., per module)
-   ↓
-Completion (success state, confirmation, or redirect)
-   ↓
-Logout
-```
-This sequence is drawn directly from RULES.md §2 (Onboarding Flow) and PRD.md §4 (role-selection → role-specific setup/request flow).
+- The app supports three languages throughout: English, Hindi, and Gujarati.
+- Upon initial login, users select their role (Dynamic Role Routing), and the app routes them into one of three top-level dashboard trees: Admin, Resident (further branching by sub-role), or Guard.
+- Each role gets its own dashboard; a single shared dashboard that branches heavily on role is avoided — role-specific route/component trees share smaller primitives to keep the senior-citizen-friendly simplicity intact.
+- The Admin dashboard is a centralized command dashboard where every core management module is accessible via a dedicated, single-tap primary action button.
+- The Guard dashboard is a high-speed, simplified, utilitarian interface optimized for rapid data entry and visual verification on handheld mobile devices or tablets at the society gate.
+- The Resident dashboard adapts dynamically based on sub-role (Owner-Resident, Non-Resident Owner, or Tenant), showing Universal Resident features to all, plus specialized Landlord or Tenant sections where applicable.
+- Tapping a notification (Notification Hub, on Resident and Guard) deep-links directly to the relevant module screen.
 
 ---
 
-## 4. Navigation Flow
+## 4. Authentication & Onboarding Flow
 
-- **Screen-to-screen:** Not exhaustively diagrammed in any source document beyond the module structure and the onboarding sequence in Section 3 above and Section 8 below. Individual non-onboarding screen-to-screen transitions beyond what's captured in Section 5's per-screen table are **not specified in the provided documentation.**
-- **Back navigation:** "A Back button on every screen navigates to the previous screen or established flow context by default; route to Dashboard only where it is the appropriate destination (e.g., after task completion or session expiry)" (Design.md §3).
-- **Home navigation:** "A Home button on the top bar provides direct navigation to the Dashboard from any screen; displays a home icon for clear identification" (Design.md §3).
-- **Cancel navigation:** Not specified in the provided documentation as a distinct, generic pattern, except within the Guest Approval popup, where Escape closes the modal without submitting (Design.md §3).
-- **Exit navigation:** Not specified in the provided documentation.
-- **Role-based navigation:** Each role gets a distinct dashboard and distinct feature set (Section 2 above); the application must not implement this via a single shared dashboard component that branches on role — role-specific route/component trees are required instead, sharing only smaller primitives (RULES.md §6).
-- **Persistent top-bar elements (all roles, all screens):** Home button, Profile button, Notification icon, Chat/Community button (Design.md §3).
+**Login:** User authenticates (`POST /auth/login`). After login, every user is asked to select a role (`POST /auth/select-role`) — Admin/Secretary, Resident, or Guard.
 
----
+**Admin/Secretary (new):**
+1. Selects Admin/Secretary role.
+2. Prompted for society creation: Address, Structural Layout (Wings/Blocks/Flat numbers).
+3. Submission generates the society's backend architecture/settings.
+4. Lands on the Admin Dashboard.
 
-## 5. Screen-by-Screen Flow
+**Resident:**
+1. Selects Resident role.
+2. Prompted for society selection, flat number, and occupancy status (Owner vs. Tenant).
+3. Registration creates a pending resident request that must reference a valid invitation or a verified flat assignment within the selected society.
+4. No mandatory legal document uploads (e.g., Lease Agreements, Police Verification Certificates) are required at this step.
+5. Request remains restricted (no dashboard access) until Admin verifies identity, ownership/tenancy linkage, and flat assignment — approval depends on cross-checking self-entered data against existing society records, duplicate-flat prevention, and audit logging.
+6. On Admin approval, the resident enters their sub-role-specific dashboard (Owner-Resident, Landlord, or Tenant-Resident, per the occupancy status/tenancy linkage established).
+7. On rejection, the resident does not gain dashboard access (rejected requests remain visible in Admin's history).
 
-*Only screens explicitly named or clearly required by a named feature/API are documented. Screens not named in any source document (see Section 21) are excluded rather than invented, per Rule 2.*
+**Guard:**
+1. Selects Guard role.
+2. Prompted for society selection and assignment gate.
+3. Guard request must reference a verified gate assignment within the selected society.
+4. Requires Admin approval before the Guard dashboard activates.
+5. On approval, Guard lands on the Guard Dashboard scoped to their assigned gate.
 
-### 5.1 Login Screen
-- **Purpose:** Authenticate the user.
-- **Who can access it:** Public (unauthenticated).
-- **Entry Points:** App launch.
-- **Exit Points:** Role Selection screen (on success).
-- **Displayed Information / Available Actions:** Not specified in the provided documentation beyond "Login" as an action (Backend Architecture §2.1; TRD.md API #1).
-- **Required API Calls:** `POST /auth/login` (TRD.md §3, API #1).
-- **Validation:** Login payload validated via Zod (Backend Architecture §2.1). Exact fields are **not specified in the provided documentation** (password vs. OTP is an open question — TRD.md §19 Q2).
-- **Business Rules:** None beyond authentication itself.
-- **Possible Errors:** `UnauthorizedError` for invalid/missing credentials (TRD.md §12).
-- **Success Flow:** → Select Role screen.
-- **Failure Flow:** Error shown per the uniform JSON error shape `{ error: { code, message } }` (RULES.md §7); no stack trace/internal detail shown to user.
-- **Next Screens:** Select Role.
-- **Previous Screens:** None (entry point).
-- **Role Restrictions:** None (pre-role).
-- **Dependencies:** `users` table (Database Design §4.2).
+**Tenant-specific onboarding (Digital Rental Onboarding):** A dedicated workflow during setup where the Tenant inputs basic tenancy details and links their profile to the Landlord's account for rapid verification and immediate access — without legal document uploading hurdles.
 
-### 5.2 Select Role Screen
-- **Purpose:** "After login, every user picks a role" (RULES.md §2).
-- **Who can access it:** Any authenticated user, pre-role-assignment.
-- **Entry Points:** Successful login.
-- **Exit Points:** New Society Setup (new Admin) / Society Name Entry (new Resident or Guard) / Dashboard (existing member).
-- **Required API Calls:** `POST /auth/select-role` (TRD.md §3, API #2).
-- **Business Rules:** Role determines which onboarding path is taken next (PRD.md §4).
-- **Next Screens:** New Society Setup, Society Name Entry (Resident), Society Name Entry (Guard), or the role's Dashboard.
-- **Previous Screens:** Login.
-- **Role Restrictions:** None.
-- **Dependencies:** `society_members`, `users` (TRD.md §3, API #2).
-
-### 5.3 New Society Setup Screen (Admin/Secretary only)
-- **Purpose:** "If new user choose admin/secretary role then it asks for new society setting where they asked for the address, structure of the society, etc… according to the details the new society's setting is generated" (PRD.md §4).
-- **Who can access it:** New user who selected Admin/Secretary role.
-- **Entry Points:** Select Role screen.
-- **Exit Points:** Admin Dashboard.
-- **Displayed Information / Available Actions:** Address entry, society structure entry (RULES.md §2; Database Design §4.1 fields: `name`, `address_line1/2`, `city`, `state`, `pincode`, `structure_config`).
-- **Required API Calls:** `POST /society` (TRD.md §3, API #3).
-- **Validation:** `pincode` regex `^[0-9]{6}$`; `structure_config` must be a JSON object (Database Design §4.1, §9).
-- **Business Rules:** Generates the society's settings from submitted details (PRD.md §4).
-- **Database Operations:** Insert `societies`, insert `society_members` (founding admin) — requires a transaction (TRD.md §11).
-- **Success Flow:** → Admin Dashboard.
-- **Previous Screens:** Select Role.
-- **Dependencies:** `societies`, `society_members`.
-
-### 5.4 Society Name Entry / Join Request Screen (Resident, Guard)
-- **Purpose:** Resident or Guard enters the society name to request joining (PRD.md §4; RULES.md §2).
-- **Who can access it:** New user who selected Resident or Guard role.
-- **Entry Points:** Select Role screen.
-- **Exit Points:** "Pending Approval" state (same screen or a status screen — not specified beyond "request sent to admin/secretary").
-- **Required API Calls:** `POST /onboarding/resident-request` or `POST /onboarding/guard-request` (TRD.md §3, APIs #5–6).
-- **Business Rules:** Request is sent to the admin/secretary of the named society and awaits approval (PRD.md §4).
-- **Possible Errors:** `ConflictError` on duplicate pending request for the same unit (composite UNIQUE `society_id, user_id, unit_identifier` — Database Design §4.3, §12; TRD.md §12).
-- **Success Flow:** Request created with `status = pending` → user waits for Admin decision.
-- **Failure Flow:** Error per uniform JSON shape.
-- **Next Screens:** Resident/Guard Dashboard (only after Admin approval).
-- **Previous Screens:** Select Role.
-- **Dependencies:** `society_members`.
-
-### 5.5 Admin — Pending Requests Screen
-- **Purpose:** Admin reviews and approves/rejects resident/guard join requests (PRD.md §4A.I).
-- **Who can access it:** Admin/Secretary.
-- **Required API Calls:** `GET /onboarding/requests`, `POST /onboarding/approve`, `POST /onboarding/reject` (TRD.md §3, APIs #7–9).
-- **Business Rules:** Approval creates the resident's/guard's dashboard access — this is an explicit transactional example in RULES.md §5 ("approving a resident + creating their dashboard access").
-- **Database Operations:** Update `society_members.status`; transaction required on approval (TRD.md §11).
-- **Success Flow:** Approved user gains access to their dashboard on next login/session refresh.
-- **Dependencies:** `society_members`.
-
-### 5.6 Admin Dashboard
-- **Purpose:** "A dashboard in which it have a specific button for every feature and it refers to its page" (PRD.md §4A).
-- **Who can access it:** Admin/Secretary only.
-- **Displayed Information:** Buttons/widgets for every Admin feature (Invite/Approve, Financial Ledger, Complaints, Notices/Polls, Chat, Activity Feed, Invoices, SOS, Payment Edit) — exact widget layout is **not specified in the provided documentation** beyond "a specific button for every feature."
-- **Business Rules:** Must be minimal, functional, and senior-citizen-friendly (PRD.md §4). Must not be a single shared component that branches heavily by role (RULES.md §6).
-- **Role Restrictions:** Admin only.
-- **Dependencies:** All Admin-facing modules.
-
-### 5.7 Resident Dashboard
-- **Purpose:** Central hub for all resident features (PRD.md §4-Resident).
-- **Who can access it:** Resident only (post-approval).
-- **Displayed Information:** Entry points to Notification hub, Payment portal, Family management, Emergency directory, Dues, Complaints, Guest approval popups (surfaced here when triggered), Pre-register Guest.
-- **Business Rules:** Same minimal/senior-citizen-friendly requirement as Admin Dashboard (PRD.md §4).
-- **Role Restrictions:** Resident only.
-
-### 5.8 Guard Dashboard
-- **Purpose:** Central hub for all guard features (PRD.md §4-Guard).
-- **Who can access it:** Guard only (post-approval).
-- **Displayed Information:** Entry points to Notification hub, Guest entry logging, Activity/directory page, QR scanner, SOS, Emergency directory.
-- **Role Restrictions:** Guard only.
-
-### 5.9 Financial Ledger Screen (Admin only)
-- **Purpose:** "Feature see or edit financial details of the accounts of the society… shows all the financial details to the admin/secretary only also they can add the details to it… add new expense or income with it's description or a receipt. For every new entry the resident also get notified" (PRD.md §4A.II).
-- **Who can access it:** Admin only — "No access" for Resident and Guard (Database Design §10.1).
-- **Required API Calls:** `POST/GET/GET-one/PATCH/DELETE /finance/ledger[/:entryId]` (TRD.md §3, APIs #13–17).
-- **Validation:** `amount > 0` (Database Design §4.8, §9).
-- **Business Rules:** Every new entry auto-notifies residents with a description (PRD.md §4A.II; TRD.md §15).
-- **Database Operations:** Insert `financial_ledger_entries` + `attachments` (transaction if attachment present — TRD.md §11); soft delete only (`deleted_at`).
-- **Next Screens:** Ledger entry detail; triggers a `notifications` insert visible on Resident dashboards.
-- **Dependencies:** `financial_ledger_entries`, `attachments`, `notifications`.
-
-### 5.10 Complaint Management Screen
-- **Purpose:** Admin views all complaints (open/in-progress/resolved); Resident raises and views complaints (PRD.md §4A.III, §4-Resident.VI).
-- **Who can access it:** Admin (read all, update status), Resident (read all, create own) (Database Design §10.1).
-- **Required API Calls:** `POST/GET/GET-one/PATCH-status /complaints[/:complaintId]` (TRD.md §3, APIs #18–21).
-- **Business Rules:** Only Admin can change status; every status change is recorded immutably in `complaint_status_history` (TRD.md §8, item 7).
-- **Database Operations:** Insert `complaints` + `complaint_status_history` (transaction on raise and on status update — TRD.md §11).
-- **Dependencies:** `complaints`, `complaint_status_history`.
-
-### 5.11 Notices & Polls Screen
-- **Purpose:** "A create notice or create new pole feature by which the admin/secretary can generate the notice and poles… can also see the activity done on them and old notices and poles with the results or how many resident seen them… can attach a document" (PRD.md §4A.IV).
-- **Who can access it:** Admin (CRUD), Resident (read, vote), Guard (read, if relevant) (Database Design §10.1).
-- **Required API Calls:** `POST/GET/GET-one /notices`, `POST /notices/:noticeId/view`, `POST /notices/:noticeId/vote` (TRD.md §3, APIs #22–26).
-- **Business Rules:** A poll must have at least 2 options, enforced atomically at the service layer (TRD.md §8, item 4); one vote per resident per poll, flagged as not DB-enforceable with the current schema (TRD.md §8, item 5); `poll_closes_at` must be in the future at creation (Database Design §9).
-- **Database Operations:** Insert `notices` + `poll_options` + `attachments` (transaction — TRD.md §11); insert `poll_votes` on vote; insert `notice_views` on view (one row per resident, first-view timestamp kept — Database Design §4.17).
-- **Notification impact:** Pushed to the resident app on creation (PRD.md §4A.IV; TRD.md §15).
-- **Dependencies:** `notices`, `poll_options`, `poll_votes`, `notice_views`, `attachments`.
-
-### 5.12 Chat / Community Screen
-- **Purpose:** "A community/chat feature where all members of society can text each other. And there should be a chat where only admin/secretary can message and all other member were joined" (PRD.md §4A.V).
-- **Who can access it:** All roles for the community channel; Admin only can post in the admin-broadcast channel, all others read-only there (Database Design §10.1, §4.19).
-- **Required API Calls:** `GET /chat/channels`, `GET /chat/channels/:channelId/messages`, `POST /chat/channels/:channelId/messages` (TRD.md §3, APIs #27–29).
-- **Business Rules (service-layer, not DB):** If `channel_type = admin_broadcast`, `sender_id`'s role must be `admin` (Database Design §4.19; TRD.md §4.8).
-- **Realtime:** Delivered via Socket.IO/`ws` chat events (RULES.md §4; Backend Architecture §2.8).
-- **Dependencies:** `chat_channels`, `chat_messages`.
-
-### 5.13 Activity Feed Screen
-- **Purpose:** "A feature where all the new activities should be visible like visitor entry, exit etc." (PRD.md §4A.VI); Guard's "directory/activity page where all the entry of the day is visible" (PRD.md §4-Guard.III).
-- **Who can access it:** Admin (all), Resident (own visitors), Guard (create + read own-society) (Database Design §10.1).
-- **Required API Calls:** `GET /activity` (TRD.md §3, API #30).
-- **Performance:** Cursor-based (keyset) pagination on `occurred_at` + `id`, not `OFFSET` (Database Design §11; TRD.md §4.9).
-- **Dependencies:** `gate_activity_logs`.
-
-### 5.14 Invoice Generation / List Screen
-- **Purpose:** "A feature to generate invoice for the resident. admin/secretary can generate invoices for all the members or for specific user… maintenance bills can be splitted" (PRD.md §4A.VII).
-- **Who can access it:** Admin (CRUD), Resident (read own) (Database Design §10.1).
-- **Required API Calls:** `POST/GET/GET-one /invoices[/:invoiceId]` (TRD.md §3, APIs #31–33).
-- **Validation:** `total_amount > 0` (Database Design §4.9, §9).
-- **Business Rule (flagged, unresolved):** The `(society_member_id, billing_period)` UNIQUE constraint enforces one maintenance invoice per unit per month, but "specific user" ad-hoc invoicing may not map cleanly to this — explicitly flagged unresolved, not silently patched (TRD.md §4.10, §18 item 10, §19 Q9).
-- **Database Operations:** Insert `invoices` + `invoice_line_items` (transaction — TRD.md §11); line-item sum must equal `total_amount` (service-layer/trigger, not a DB CHECK — Database Design §4.10, §7).
-- **Related Job:** Invoice PDF generation via BullMQ (RULES.md §5).
-- **Dependencies:** `invoices`, `invoice_line_items`.
-
-### 5.15 SOS Screen
-- **Purpose:** "A SOS alert option. And security directory of local emergency services" (PRD.md §4A.VIII); resident/guard trigger and view (PRD.md §4-Resident.IV, §4-Guard.V).
-- **Who can access it:** Resident/Guard (create, read own/acknowledge), Admin (read/resolve all) (Database Design §10.1).
-- **Required API Calls:** `POST/GET/PATCH /sos[/:alertId]` (TRD.md §3, APIs #34–36).
-- **Business Rules:** SOS alerts are never deleted — a safety audit record (Database Design §4.23, §10.5; TRD.md §8 item 21).
-- **Realtime:** SOS ping events via Socket.IO/`ws` (RULES.md §4).
-- **Dependencies:** `sos_alerts`.
-
-### 5.16 Payment Portal Screen (Resident)
-- **Purpose:** "A payment portal from where resident can pay all the pending bills and after paying bill resident is given a receipt of the payment and it is also shared to user's whatsapp or email or user can directly download the receipt" (PRD.md §4-Resident.II).
-- **Who can access it:** Resident only for initiating payment; Resident/Admin for viewing.
-- **Required API Calls:** `POST /payments/:invoiceId/pay`, `POST /payments/webhook` (system), `GET /payments/:paymentId` (TRD.md §3, APIs #37–39).
-- **Business Rule:** Payments go entirely through Razorpay's hosted checkout/order flow — the app never touches raw card data (RULES.md §4, §9).
-- **Database Operations:** Insert `payments` (status=`created`) with `razorpay_order_id`, `idempotency_key`; webhook updates `payments.status`, `paid_at`, and `invoices.status` (transaction required — TRD.md §11).
-- **Related Jobs:** Receipt generation (PDF) and WhatsApp/email send are both queued via BullMQ, never synchronous (RULES.md §5).
-- **Possible Errors:** Payment failure, webhook signature mismatch, duplicate webhook delivery (handled via `idempotency_key` — RULES.md §7; TRD.md §12).
-- **Dependencies:** `payments`, `invoices`.
-
-### 5.17 Payment Edit/Correction Screen (Admin only)
-- **Purpose:** "Admin/secretary can edit/correct payments with role-based authorization. Allowed transitions: pending→paid, paid→corrected, corrected→paid. Original transaction data is immutable; all edits create audit records… Residents receive notifications of corrections via in-app + email. Corrected payment amounts sync receipt, dues, and completed-dues records; prior receipt marked deprecated with replacement receipt generated" (PRD.md §4A.IX, verbatim business logic).
-- **Who can access it:** Admin only.
-- **Required API Calls:** `PATCH /payments/:paymentId/correct` (TRD.md §3, API #40).
-- **Business Rules:** Exactly as PRD.md §4A.IX states — see Section 17 (State Transition Flow) below for the full transition table.
-- **Database Operations:** Insert `audit_logs` (actor, timestamp, reason); update `invoices`/dues-derived state; new payment/receipt record generated — requires a transaction (TRD.md §11).
-- **Dependencies:** `payments`, `invoices`, `audit_logs`.
-
-### 5.18 Dues Screen (Resident)
-- **Purpose:** "A dues feature where user can see the pending dues and also see the completed dues" (PRD.md §4-Resident.V).
-- **Who can access it:** Resident only.
-- **Required API Calls:** `GET /dues/pending`, `GET /dues/completed` (TRD.md §3, APIs #41–42).
-- **Dependencies:** `invoices`, `payments`.
-
-### 5.19 Family Management Screen (Resident)
-- **Purpose:** "A family management feature where they can add details about their family members and also about their vehicles" (PRD.md §4-Resident.III).
-- **Who can access it:** Resident (CRUD own); Guard (read `vehicles` only, for plate lookup) (Database Design §10.1).
-- **Required API Calls:** Family/Vehicle CRUD APIs (TRD.md §3, APIs #43–50).
-- **Validation:** `family_members.age` must be 0–120 (Database Design §4.5, §9).
-- **Flagged Gap:** Cross-society plate-number uniqueness needs a denormalized `society_id` on `vehicles`, described as "recommended but not yet applied"; enforced at the service layer until added (Database Design §6, §4.6; TRD.md §4.14).
-- **Dependencies:** `family_members`, `vehicles`.
-
-### 5.20 Guest Approval Popup (Resident)
-*Fully specified in Design.md §3 "Pop for Guest Approval" — reproduced here as the screen's behavior contract.*
-- **Purpose:** Modal shown to the targeted resident when a guard initiates a guest request.
-- **Who can access it:** Role-verified residents only; blocked for guards and guests.
-- **Content Displayed:** Guest name, arrival time, destination, requesting guard ID.
-- **Button States:** Initial (Approve/Reject enabled) → Pending (disabled, spinner, "Processing…") → Success (confirmation + checkmark, auto-dismiss 2s, guard notified real-time) → Failure (error + Retry, original buttons re-enabled on retry success).
-- **Duplicate-Click Prevention:** Buttons disable immediately on first click; not re-submittable until response or error.
-- **Keyboard & Accessibility:** Tab order focuses Approve first; Escape closes without submitting; Enter activates the focused button.
-- **Recovery Behavior:** Failed requests show an inline error with a timestamp; user can retry or dismiss (receives notification later).
-- **Focus Management:** Modal receives focus on open; focus trapped within; restored to the triggering element (notification) on close.
-- **One Decision Rule:** Atomic approval/rejection; decision locked after submission; duplicate requests from the same guard within 5 minutes return the cached result.
-- **Required API Calls:** `PATCH /guests/approval-requests/:requestId` (TRD.md §3, API #52).
-- **Database Operations:** Update `guest_approval_requests.status`, `decided_at` (optimistic concurrency via `version` column); insert `gate_activity_logs` on accept (`approval_request_id` set, `guest_id` null — transaction, TRD.md §11).
-- **Dependencies:** `guest_approval_requests`, `gate_activity_logs`.
-
-### 5.21 Pre-Register Guest / QR Screen (Resident)
-- **Purpose:** "A feature where the resident can inform about the guest in advance and fill the details about upcoming guest. Then the application generates a QR code which can be shared to the guest… valid until a pre defined time given by the resident" (PRD.md §4-Resident.VIII).
-- **Who can access it:** Resident only.
-- **Required API Calls:** `POST /guests/pre-register`, `GET /guests/pre-register` (TRD.md §3, API #368 area).
-- **Business Rule:** QR codes must never be static or reusable (RULES.md §6); `qr_token` is a signed/short-lived token, not raw guest data (RULES.md §4).
-- **Validation:** CHECK `valid_until > valid_from` (Database Design §4.20, §9).
-- **Dependencies:** `guests`.
-
-### 5.22 Guard — Guest Entry Logging Screen
-- **Purpose:** "When new guest arrives then they can enter the details about them and where the guest want to go according to these details a resident receives a notification whether allow them or not" (PRD.md §4-Guard.II).
-- **Who can access it:** Guard only.
-- **Required API Calls:** `POST /guests/approval-requests` (TRD.md §3, API #51).
-- **Database Operations:** Insert `guest_approval_requests` (status=`pending`, `version=1`).
-- **Realtime:** Guard notified immediately of the resident's decision (Design.md; RULES.md §4).
-- **Dependencies:** `guest_approval_requests`.
-
-### 5.23 Guard — QR Scanner Screen
-- **Purpose:** "A scanner where guard can scan the QR code of the guest end if the code is valid then the details of the guest can enter" (PRD.md §4-Guard.IV).
-- **Who can access it:** Guard only.
-- **Required API Calls:** `POST /guests/scan` (TRD.md §3, API area §4.15).
-- **Business Logic / Edge Case:** A QR scanned after expiry must fail at the read path, not depend on the guard remembering the expiry (Database Design §1.6). `used_at` is set on first successful scan, making the token single-use.
-- **Database Operations:** Read + update `guests` (`used_at`); insert `gate_activity_logs` (`guest_id` set, `approval_request_id` null) — transaction (TRD.md §11).
-- **Dependencies:** `guests`, `gate_activity_logs`.
-
-### 5.24 Notification Hub Screen
-- **Purpose:** "A notification hub where all the notification can be seen. And according to the notification the page redirect to it's information" (PRD.md §4-Resident.I); equivalent for Guard (PRD.md §4-Guard.I).
-- **Who can access it:** Resident, Guard (role-specific feed); implied for Admin via the same `notifications` table, though not explicitly named as an Admin screen in PRD.md.
-- **Required API Calls:** `GET /notifications`, `PATCH /notifications/:notificationId/read` (TRD.md §3, API area §4.16).
-- **Business Rule:** Tapping/opening a notification deep-links to its relevant page (PRD.md).
-- **Dependencies:** `notifications`.
-
-### 5.25 Emergency / Security Directory Screen
-- **Purpose:** "Security directory of local emergency services" (PRD.md §4A.VIII, §4-Resident.IV, §4-Guard.VI).
-- **Who can access it:** Admin, Resident, Guard.
-- **Required API Calls:** `GET /emergency-contacts` (TRD.md §3, API area §4.17).
-- **Dependencies:** `emergency_contacts` (`society_id` nullable to allow platform-wide default contacts alongside per-society ones).
-
-### 5.26 Profile Screen
-- **Purpose:** "A profile button on top of the screen where the details about the user" are shown (Design.md §3).
-- **Who can access it:** All roles.
-- **Displayed Information / Available Actions / Required API Calls / Validation:** Not specified in the provided documentation beyond its existence as a top-bar entry point.
-
-### Screens named only as future/UI gaps (no flow detail available)
-Per RULES.md §11 "Known Gaps to Track": Auth/Onboarding flows (beyond what's captured above), Notice Board (beyond the Notices/Polls screen above), Poll Voting (beyond what's captured above), QR Scan (beyond what's captured above), Profile Edit, Vendor Directory, Staff Attendance, Complaint Tracking (beyond what's captured above). Where these overlap with a screen already documented above, the documented behavior stands; where they don't, **"Not specified in the provided documentation."**
+**Landlord-side linkage:** Non-Resident Owner (Landlord) links a registered Tenant to their flat via the Tenant Governance Dashboard (approve/link tenant data), completing the tenant's onboarding chain.
 
 ---
 
-## 6. Module Flow
+## 5. Role-wise User Flow
 
-*Entry → Operations → Database Updates → Notifications → Completion → Exit, per module, using only documented behavior.*
+### 5.1 Admin
 
-**Onboarding-Requests:** Entry (Society Name Entry) → Operations (submit join request) → DB (insert `society_members`, status=`pending`) → Notifications: not specified for the request itself; Admin sees it in Pending Requests → Completion (Admin approves/rejects) → Exit (Resident/Guard Dashboard on approval).
+1. Login → Select Role (Admin) → (new) Create Society → Admin Dashboard.
+2. From the Admin Dashboard, single-tap primary action buttons lead into each module:
+   - **User & Tenancy Approval Engine:** View pending resident/guard join requests → review identity/ownership-tenancy/flat-assignment verification → Approve or Reject → (on approve) resident/guard gains dashboard access.
+   - **Financial & Accounting Ledger:** Ledger editors create/submit income or expense entries with receipt/invoice attachments; bank-account administrators separately manage account linkage/authorization; maker-checker approval applies to financial changes → residents auto-notified on new expense entries.
+   - **Complaint & Ticket Management:** View Kanban-style/categorized complaint feed → update status (New, In-Progress, Resolved) → assign internal staff (plumbers, electricians) → add resolution notes.
+   - **Notice Board & Polling Booth:** Create notice or poll with attachments → track resident view counts and poll results in real time → push notification sent to residents.
+   - **Community Communication Hub:** Society Square (open chat, read/post) and Official Broadcast (Admin-only posting) channels.
+   - **Gate Activity Monitor:** View real-time chronological feed of gate events; broader activity reports than Guard's gate-scoped view; searches/exports/access are audited; logs auto-delete after 90 days.
+   - **Billing & Invoice Generator:** Generate maintenance bills for the whole society, specific wings, or individual flats; supports bill splitting/routing (utility bills → Tenants, repair funds → Landlords).
+   - **Emergency & SOS Administration:** Manage localized emergency directory; receive real-time alerts on resident SOS triggers.
+   - **Payment Edit & Audit Trail:** Correct payment ledger discrepancies via fixed transitions (Pending → Paid, Paid → Corrected, Corrected → Paid); each edit produces a timestamped, reasoned audit record; corrected receipt marked Deprecated, replacement receipt issued.
+   - **Move-In / Move-Out (NOC) Management:** Review shifting-resident Gate Pass requests → confirm pending dues are cleared → approve/reject, issuing a digital NOC.
+   - **Amenity Rental Manager:** Create bookable assets (Clubhouse, Guest Rooms, Party Lawn, Tennis Courts) → define rates, deposits, usage rules.
+3. Admin can also review broader gate-activity and Landlord-side reports beyond Guard's own scoped view.
 
-**Financial-Ledger:** Entry (Admin Dashboard → Financial Ledger) → Operations (create/edit income or expense entry, attach receipt) → DB (insert/update `financial_ledger_entries`, `attachments`) → Notifications (residents auto-notified with the entry's description, via BullMQ) → Completion (entry visible in ledger) → Exit (back to Admin Dashboard).
+### 5.2 Resident
 
-**Complaints:** Entry (Complaint screen) → Operations (Resident raises; Admin updates status) → DB (insert `complaints`; insert `complaint_status_history` on every status change) → Notifications: not explicitly specified for status changes beyond the general notification-type enum including `complaint`... **Not specified in the provided documentation** whether a status change auto-notifies the resident. → Completion (status = resolved/closed) → Exit.
+**Universal path (all sub-roles), after login/approval:**
+1. Lands on Notification Hub / Resident Dashboard.
+2. Tapping a notification deep-links to the relevant module (maintenance alert, visitor arrival, notice, payment reminder).
+3. **Payment Portal & Receipt Archive:** View pending maintenance/water bills → pay via UPI/Cards/NetBanking → download or share receipt via WhatsApp/email.
+4. **Household & Vehicle Directory:** Manage family member/domestic help profiles; register vehicle numbers.
+5. **Emergency Directory & SOS Trigger:** One-tap SOS button → alarms Guard dashboard + alerts Admin + notifies emergency family contacts; direct-dial local emergency services.
+6. **Dues & Ledger History:** View Pending Dues / Completed Dues tabs; download historical statements.
+7. **Helpdesk & Complaint Logging:** Raise a ticket (with photo attachments) for flat-specific or common-area issues → track status.
+8. **Real-Time Visitor Verification:** Popup appears when a guest/delivery arrives at the gate → Accept or Reject → decision transmitted instantly to the guard's device.
+9. **Pre-Approved Guest QR Generator:** Fill visitor/cab/service-personnel details + date/time window → generate shareable, time-bound QR → share via WhatsApp/SMS.
 
-**Notices-Polls:** Entry (Notices screen) → Operations (Admin creates notice/poll with attachment; Resident views/votes) → DB (insert `notices`, `poll_options`, `attachments`; insert `poll_votes`/`notice_views`) → Notifications (pushed to resident app on creation, via BullMQ) → Completion (poll closes at `poll_closes_at`, results viewable) → Exit.
+**Owner-Resident additional path:**
+- Full access to Visitor Log, QR Gate Pass generation for own flat, Maintenance Payments, Move-In/Move-Out Gate Pass (request), Community Chat, AGM Voting (binding), Opinion Polls, Amenity Rentals, Local Emergency Directory & SOS.
 
-**Chat:** Entry (Chat/Community topbar button) → Operations (send/read messages in community or admin-broadcast channel) → DB (insert `chat_messages`) → Notifications: realtime chat events via Socket.IO/`ws`; hub-level notification impact for chat beyond the `chat` type in the enum is **not specified in the provided documentation** → Completion (message delivered) → Exit.
+**Non-Resident Owner (Landlord) additional path:**
+1. **Tenant Governance Dashboard:** Link a registered Tenant to a flat → view tenant contact info/lease duration → unlink/terminate lease (stateful transition: effective date, explicit approval, authenticated action log, history preserved).
+2. **Remote Property Tax & NOC Vault:** Securely store property deeds, share certificates, tax receipts → remote NOC approvals / Move-Out Gate Pass co-signing require explicit authenticated approval; all downloads/vault accesses audited.
+3. Landlord's Community Chat access is read-only/broadcast-only; not eligible for Amenity Rentals or Local Emergency Directory & SOS; can approve tenant move-out on the Move-In/Move-Out Gate Pass flow; can pay or track tenant maintenance payments.
 
-**Invoices:** Entry (Invoice screen) → Operations (Admin generates invoice, split line items) → DB (insert `invoices`, `invoice_line_items`) → Notifications: not explicitly listed in TRD.md §15's notification-trigger table for invoice generation itself (only for payment correction) — **not specified in the provided documentation** whether invoice generation itself notifies residents → Related Job (PDF generation via BullMQ) → Completion → Exit.
+**Tenant-Resident additional path:**
+1. **Digital Rental Onboarding:** Input basic tenancy details → link profile to Landlord's account → rapid verification, no legal documents.
+2. **Move-In / Move-Out Gate Pass Request:** Specify date, moving company, vehicle number → submit for Admin/Landlord approval → on approval, QR code generated for the moving truck.
+3. Tenant is not eligible for AGM Voting (binding) but can participate in non-binding Opinion Polls; QR Gate Pass generation and Maintenance Payments are subject to landlord/Admin approval or routing.
 
-**Payments:** Entry (Payment Portal) → Operations (create Razorpay order, pay) → DB (insert `payments`) → Webhook (update `payments`, `invoices`) → Notifications (receipt via WhatsApp/email/download, queued) → Completion (receipt issued) → Exit.
+### 5.3 Security (Guard)
 
-**Guest-Management (guard-initiated):** Entry (Guard Guest Entry screen) → Operations (log guest + destination) → DB (insert `guest_approval_requests`) → Notifications (resident notified/approval popup, realtime) → Completion (resident accepts/rejects; guard notified immediately either way) → DB (update `guest_approval_requests`; insert `gate_activity_logs` on accept) → Exit.
-
-**Guest-Management (resident pre-registration):** Entry (Pre-Register Guest screen) → Operations (fill guest details, generate QR) → DB (insert `guests`) → Completion (guard scans QR) → DB (update `guests.used_at`; insert `gate_activity_logs`) → Exit.
-
-**SOS:** Entry (SOS button, any screen with access) → Operations (trigger alert) → DB (insert `sos_alerts`) → Notifications (realtime SOS ping to Admin/Guard) → Completion (Admin/Guard acknowledges/resolves) → DB (update `sos_alerts.status`, `resolved_by`, `resolved_at`) → Exit.
-
-**Notifications (cross-cutting):** Entry (any triggering event above) → Operations (system inserts a `notifications` row) → DB (insert `notifications`) → Completion (recipient marks read) → Exit (deep-link to relevant page).
-
----
-
-## 7. Authentication Flow
-
-- **Login:** After login, every user picks a role (RULES.md §2).
-- **Session:** JWT (access + refresh) **or** session-based via `express-session` + Redis store — stated as an explicit either/or, not resolved by any source document (RULES.md §4; TRD.md §5, §19 Q1).
-- **Authentication:** Role + society ID must be present in every auth payload (RULES.md §4).
-- **Authorization:** Enforced at the service layer, keyed off role + `society_id` from the JWT/session payload; Postgres Row-Level Security is *recommended* as defense-in-depth but not mandated by any source document (Database Design §10.1; TRD.md §2).
-- **Protected Screens:** All screens except Login require authentication.
-- **Public Screens:** Login only. The Razorpay webhook endpoint is unauthenticated by user but signature-verified (TRD.md §5).
-- **Logout:** Not specified in the provided documentation (no logout flow, endpoint, or screen behavior is described in any source document).
-- **Token Validation:** Not specified in the provided documentation beyond "role + society ID must be in every auth payload."
-
----
-
-## 8. Onboarding Flow
-
-```
-Login
-  ↓
-Select Role
-  ↓
-  ├─ Admin/Secretary (new) → New Society Setup (address, structure) → Society settings generated → Admin Dashboard
-  ├─ Resident (new) → Enter Society Name → Join Request sent to Admin → [Pending]
-  │                                                                        ├─ Approved → Resident Dashboard (first login)
-  │                                                                        └─ Rejected → Not specified in the provided documentation what the resident sees next
-  └─ Guard (new) → Enter Society Name → Join Request sent to Admin → [Pending]
-                                                                        ├─ Approved → Guard Dashboard (first login)
-                                                                        └─ Rejected → Not specified in the provided documentation
-```
-- **Registration:** Handled via role selection + (for Admin) new society setup, or (for Resident/Guard) a join request (RULES.md §2).
-- **Verification:** Not specified in the provided documentation beyond `users.phone_verified_at` existing as a column ("OTP verification gate" — Database Design §4.2); no verification screen/flow is described.
-- **Approval / Rejection:** Admin approves or rejects via `POST /onboarding/approve` / `POST /onboarding/reject` (TRD.md §3, APIs #8–9); approval is transactional because it creates dashboard access (RULES.md §5).
-- **Status Changes:** `society_members.status` moves `pending → approved` or `pending → rejected` (Database Design §4.3).
-- **Role Assignment:** Set at Select Role and stored on the `society_members` row.
-- **First Login (post-approval):** Not explicitly described beyond "if they approve the request then user enters to the society dashboard" (PRD.md §4).
+1. Login → Select Role (Guard) → Society + Gate selection → pending Admin approval → Guard Dashboard (on approval).
+2. **Security Notification Center:** Real-time feed of resident approvals, SOS alerts, admin security directives.
+3. **Visitor Entry Logging:** Fill guest/delivery/cab form (Name, Purpose, Vehicle Number, Target Flat) → submit → triggers resident approval popup → status updates to Approved/Green or Denied/Red on resident response.
+4. **Daily Gate Activity Log:** Searchable, chronological directory of the day's entries/exits, scoped to the guard's assigned gate and current operational window; logs retained 90 days then deleted; searches/exports/access audited.
+5. **Universal QR Access Scanner:** Scan a resident-generated Pre-Approved Guest QR code or an Amenity Booking pass → instant timestamp validation → entry logged.
+6. **Move-In / Move-Out Truck Scanner:** Scan the tenant/owner's Move-In/Out Gate Pass QR → screen indicates whether Admin NOC is Approved → allow/deny shifting vehicle accordingly.
+7. **Two-Way SOS Alert System:** Receive visual/audible alarm on resident-triggered SOS; can also manually broadcast a campus-wide or block-specific emergency alarm to all resident dashboards.
+8. **Emergency Services Manual:** Quick-access directory of local police, fire, ambulance, society admin contacts for offline escalation.
 
 ---
 
-## 9. Dashboard Flow
+## 6. Module-wise Screen Navigation
 
-- **Dashboard Entry:** Reached after authentication + role identification (and, for new members, after approval).
-- **Widgets / Cards / Quick Actions:** "A dashboard in which it have a specific button for every feature and it refers to its page" (PRD.md §4A) — exact widget/card layout, count, or visual arrangement is **not specified in the provided documentation**.
-- **Navigation:** Home button returns to Dashboard from anywhere (Design.md §3).
-- **Data Loading:** Not specified in the provided documentation (no loading-state or skeleton-screen behavior described for the dashboard itself, only for the Guest Approval popup — Section 5.20).
-- **Role Differences:** Admin, Resident, and Guard each get a distinct dashboard with a distinct feature set (Section 2); explicitly must not be one component branching on role (RULES.md §6).
-
----
-
-## 10. CRUD Flow
-
-*Only where the source documents describe Create/Read/Update/Delete/Approve/Reject/Archive/Restore explicitly.*
-
-| Entity | Create | Read | Update | Delete | Approve/Reject | Archive/Restore |
-|---|---|---|---|---|---|---|
-| `society_members` (join request) | Yes (self-request or admin invite) | Yes (admin, self) | Yes (admin: role/status) | Admin | Yes (admin) | Not specified |
-| `financial_ledger_entries` | Yes (admin) | Yes (admin only) | Yes (admin) | Yes (admin, soft) | N/A | Not specified |
-| `complaints` | Yes (resident) | Yes (admin all, resident all) | Yes (admin: status only) | Yes (admin, soft — assumed, flagged unresolved in Database Design §14.1) | N/A (status lifecycle, not approve/reject) | Not specified |
-| `notices` / `poll_options` | Yes (admin) | Yes (admin, resident) | Yes (admin, before first vote for poll options) | Yes (admin, soft) | N/A | Not specified |
-| `poll_votes` | Yes (resident) | Yes (admin aggregate, resident own) | Yes ("change vote, if allowed" — Database Design §3) | Yes ("retract, if allowed" — Database Design §3) | N/A | Not specified |
-| `chat_messages` | Yes (member/admin per channel rule) | Yes (channel members) | Yes (sender, "edit window" — Database Design §3) | Yes (sender/admin, soft) | N/A | Not specified |
-| `invoices` | Yes (admin) | Yes (admin all, resident own) | Yes (admin, before payment) | Yes (admin, soft, only if unpaid) | N/A | Not specified |
-| `payments` | Yes (system, on order + webhook) | Yes (resident own, admin) | **Never** (immutable — corrections create new records) | **Never** | N/A | Not specified |
-| `guests` (pre-registration) | Yes (resident) | Yes (resident own, guard on scan) | Yes (resident, before `valid_from`) | Yes (resident/system, on expiry) | N/A | Not specified |
-| `guest_approval_requests` | Yes (guard) | Yes (resident, guard) | Yes (resident: accept/reject) | **Never** (audit) | Yes (resident accept/reject) | Not specified |
-| `sos_alerts` | Yes (resident or guard) | Yes (admin, guard, triggering resident) | Yes (admin/guard: resolve) | **Never** | Yes (acknowledge/resolve, not approve/reject in the join-request sense) | Not specified |
-| `family_members` / `vehicles` | Yes (resident) | Yes (resident own, admin, guard [vehicles, plate lookup]) | Yes (resident) | Yes (resident, soft) | N/A | Not specified |
-| `emergency_contacts` | Yes (admin per-society, or system platform-default) | Yes (all roles) | Yes (admin) | Yes (admin, soft) | N/A | Not specified |
-| `notifications` | Yes (system) | Yes (recipient only) | Yes (recipient: mark read) | Yes (recipient, soft) | N/A | Not specified |
-| `audit_logs` | Yes (system) | Yes (admin own society, platform ops) | **Never** | **Never** | N/A | Not specified |
-
----
-
-## 11. Approval Flow
-
-*Every approval process explicitly documented.*
-
-### 11.1 Resident/Guard Join Request Approval
-- **Trigger:** Resident/Guard submits a join request naming a society.
-- **Approver:** Admin/Secretary.
-- **Outcome:** Approve → `society_members.status = approved`, dashboard access created (transactional). Reject → `society_members.status = rejected`.
-- **Source:** PRD.md §4; RULES.md §2, §5; TRD.md §3 APIs #8–9, §11.
-
-### 11.2 Guest Request Approval (real-time)
-- **Trigger:** Guard logs a guest's arrival + destination.
-- **Approver:** The targeted resident, role-verified, via the Guest Approval Popup.
-- **Outcome:** Approve/Reject, atomic, locked after submission ("One Decision Rule"); guard notified immediately either way.
-- **Source:** PRD.md §4-Resident.VII, §4-Guard.II; Design.md §3; TRD.md §4.15.
-
-### 11.3 Payment Correction ("Approval" in the sense of an authorized override)
-- **Trigger:** Admin initiates a correction on an existing payment.
-- **Authorizer:** Admin only, role-based.
-- **Outcome:** Follows the fixed transition set in Section 17 below; creates an audit record; notifies the resident.
-- **Source:** PRD.md §4A.IX.
-
-### 11.4 Complaint Resolution
-- **Not an "approval" in the request/response sense** — it is a status-lifecycle change made unilaterally by Admin (Section 17). No resident sign-off/approval step is described.
-
-### 11.5 Maintenance Workflow
-**Not specified in the provided documentation** as a distinct approval process beyond invoice generation and payment (Sections 5.14, 5.16–5.17).
-
----
-
-## 12. Notification Flow
-
-*Reproduced from TRD.md §15 — the only documented notification-trigger table.*
-
-| Trigger | Sender | Receiver | Notification Type | Delivery Method | Database Impact |
+| Module | Admin | Owner-Resident | Landlord | Tenant-Resident | Guard |
 |---|---|---|---|---|---|
-| New financial ledger entry | System (on admin action) | Resident(s) | `finance` | In-app (queued via BullMQ) | Insert `notifications` |
-| New notice/poll created | System | Resident(s) | `notice` / `poll` | In-app, pushed to resident app | Insert `notifications` |
-| Guard logs new guest / initiates approval request | System | Target resident | `guest` | Realtime popup event | Insert `notifications`; realtime event |
-| Resident accepts/rejects guest request | System | Guard | `guest` | Realtime ("guard notified in real-time") | Realtime event |
-| Payment correction | System | Resident | `finance` | In-app + email | Insert `notifications` |
-| SOS alert triggered | System | Admin, Guard (or resident, depending on who raised it) | `sos` | Realtime SOS ping | Insert `notifications`; realtime event |
-| Chat message posted | System | Channel members | `chat` | Realtime chat event | Notification-hub impact beyond the `chat` type is not specified in the provided documentation |
-
-**Read status:** Recipient marks a notification read (`read_at` set) via `PATCH /notifications/:notificationId/read`. **Delivery mechanism guarantee:** all of the above (and any WhatsApp/email/PDF work triggered alongside it) is pushed through BullMQ — the HTTP response never waits on it (RULES.md §5).
-
----
-
-## 13. Payment Flow
-
-- **Payment Creation:** Resident initiates via `POST /payments/:invoiceId/pay`; insert `payments` (status=`created`) with `razorpay_order_id`, `idempotency_key` (TRD.md §4.12).
-- **Payment Verification:** `POST /payments/webhook`, signature-verified (`razorpay_signature`), not user-authenticated (TRD.md §5, §4.12).
-- **Receipt:** Generated (PDF, via `pdfkit` **or** `puppeteer` — either/or, unresolved) and shared to WhatsApp/email or downloadable directly (PRD.md §4-Resident.II); generation and send both queued via BullMQ.
-- **Status Update:** Webhook updates `payments.status`, `paid_at`; updates `invoices.status`.
-- **Failure Handling:** Must explicitly handle payment failure, webhook signature mismatch, and duplicate webhook delivery via `idempotency_key` (RULES.md §7).
-- **Refund:** `payments.status` ENUM includes `refunded` (Database Design §4.11) — no refund *flow* (trigger, API, or business rule) is otherwise described. **Not specified in the provided documentation** beyond the status value existing.
-- **Correction (distinct from refund):** See Section 17 — the documented `pending→paid→corrected→paid` transition set, which is the app's only described mechanism for fixing a payment record.
+| Onboarding/Approval | User & Tenancy Approval Engine screen | Resident join-request screen | Resident join-request screen | Resident join-request + Digital Rental Onboarding screen | Guard join-request screen |
+| Financial Ledger | Ledger entry list/create/edit screen | — | — | — | — |
+| Complaints | Kanban/status feed screen | Raise/View complaint screen | Raise/View complaint screen | Raise/View complaint screen | — |
+| Notices & Polls | Create notice/poll screen, analytics view | Notice feed, vote screen | Notice feed, vote screen (AGM binding + opinion polls) | Notice feed, vote screen (opinion polls only) | — |
+| Chat | Society Square + Official Broadcast (post) | Society Square (R/W) | Society Square (read-only/broadcast-only) | Society Square (R/W) | — |
+| Gate Activity Monitor | Broader activity report screen | Own visitor events screen | Own property visitor events screen | Own flat visitor events screen | Assigned-gate activity log screen |
+| Billing & Invoices | Generate/list invoice screen | Dues screen | Dues/tracking screen | Dues screen (if routed) | — |
+| Emergency & SOS | SOS admin/directory screen | SOS trigger + directory screen | — (not eligible) | SOS trigger + directory screen | SOS alert screen, broadcast screen, directory screen |
+| Payment Edit & Audit | Payment correction screen | — | — | — | — |
+| Move-In/Move-Out (NOC) | Review/approve gate-pass screen | Request gate-pass screen | Approve tenant move-out screen | Request gate-pass screen | Truck scanner screen |
+| Amenity Rental | Create amenity screen | Book amenity screen | — (not eligible) | Book amenity screen | — |
+| Tenant Governance | — | — | Link/unlink tenant screen | — | — |
+| NOC Vault | — | — | Upload/view vault documents screen | — | — |
+| Payments Portal | — | Pay bill / receipt screen | Pay/track tenant payment screen | Pay bill screen (if routed) | — |
+| Household & Vehicle | — | Family/vehicle directory screen | — | Family/vehicle directory screen | Vehicle plate lookup (within visitor logging) |
+| Guest Management | — | Real-time visitor popup, Pre-approved QR generator | Visitor events view (own property) | Real-time visitor popup, Pre-approved QR generator | Visitor entry logging, QR scanner screen |
+| Notification Hub | Notification list screen | Notification list screen | Notification list screen | Notification list screen | Notification list screen |
 
 ---
 
-## 14. Error Flow
+## 7. Screen-to-Screen Navigation Flow
 
-*Per RULES.md §7 and TRD.md §12 — the only documented error-handling behavior.*
+**Admin:** Login → Select Role → Create Society (new) → Admin Dashboard → [User & Tenancy Approval Engine | Financial Ledger | Complaints | Notice Board | Community Hub | Gate Activity Monitor | Billing & Invoices | Emergency & SOS Admin | Payment Edit & Audit Trail | Move-In/Move-Out Management | Amenity Rental Manager] → module detail/list screen → item detail screen (e.g., ledger entry detail, complaint detail with status history, notice/poll detail with results).
 
-- **Validation fails:** Zod schema rejects the request → `ValidationError`.
-- **Permission denied:** Role/society-ID mismatch against the resource → authorization error (class not further specified beyond the general `UnauthorizedError`/role-check language).
-- **Authentication fails:** `UnauthorizedError` for invalid/missing credentials.
-- **Server error:** Funneled through the central error-handling middleware; internal details/stack traces logged server-side via `pino`, never returned to the client.
-- **Network failure:** Not specified in the provided documentation (no client-side retry/offline behavior described, other than the Guest Approval popup's Retry button on failure).
-- **Database failure:** Logged with context (society ID, user ID, route) via `pino`; never leaked to the client (RULES.md §6, §7).
-- **Uniform error shape (all cases):** `{ error: { code, message } }` (RULES.md §7).
-- **BullMQ job failures:** Own retry/backoff strategy and a dead-letter/failure log — a failed WhatsApp send or invoice generation must not vanish silently (RULES.md §7).
+**Owner-Resident:** Login → Select Role (Resident) → Society/Flat/Occupancy selection → Pending (awaiting Admin approval) → Resident Dashboard → [Notification Hub | Payment Portal | Household & Vehicle Directory | Emergency & SOS | Dues & Ledger History | Helpdesk & Complaints | Real-Time Visitor Popup | Pre-Approved Guest QR Generator | Community Chat | Notice/Poll feed | Amenity Rental booking | Move-In/Move-Out Gate Pass request].
 
----
+**Landlord (Non-Resident Owner):** Login → Select Role (Resident, Owner) → Pending → Landlord Dashboard → [Universal Resident features] + [Tenant Governance Dashboard → tenant link/unlink screen] + [Remote Property Tax & NOC Vault → upload/list/approve screens] + [Move-In/Move-Out tenant-move-out approval screen].
 
-## 15. API Integration Flow
+**Tenant-Resident:** Login → Select Role (Resident, Tenant) → Digital Rental Onboarding (basic tenancy details, link to landlord) → Pending (Admin/Landlord verification) → Tenant Dashboard → [Universal Resident features] + [Move-In/Move-Out Gate Pass Request screen → QR generated on approval].
 
-The full API inventory (60+ endpoints across 17 modules) is documented in `TRD.md` §3–4 and is reproduced in Section 24 (Traceability Matrix) below, mapped per requirement. Per-screen API calls are listed inline in Section 5 above. The following are **explicitly documented** across all APIs:
+**Guard:** Login → Select Role (Guard) → Society/Gate selection → Pending (Admin approval) → Guard Dashboard → [Security Notification Center | Visitor Entry Logging → resident-approval popup trigger | Daily Gate Activity Log | Universal QR Access Scanner | Move-In/Move-Out Truck Scanner | Two-Way SOS (receive + broadcast) | Emergency Services Manual].
 
-- **Call Sequence:** `route → validate → service → respond` (RULES.md §5), expanded as `Client → Route → Auth/Tenant Middleware → Validation (Zod) → Service (business logic, transactions) → Database (Drizzle, society_id-scoped) → Response` (Backend Architecture §6; TRD.md §2).
-- **Request:** Validated via Zod before reaching a service (RULES.md §4).
-- **Response:** Uniform success shape **not specified in the provided documentation**; error shape fixed at `{ error: { code, message } }`.
-- **Loading State:** Only documented for the Guest Approval popup ("Pending" state with spinner and disabled buttons — Design.md §3). Not documented for any other screen.
-- **Error State:** Central error-handling middleware; per-screen error presentation beyond the Guest Approval popup is **not specified in the provided documentation**.
-- **Retry Logic:** Only documented for the Guest Approval popup (Retry button re-enables original buttons on success) and for BullMQ jobs generally (retry/backoff strategy required, exact policy not specified).
+**Cross-role transition:** Guard's Visitor Entry Logging screen → triggers a real-time popup on the target resident's Real-Time Visitor Verification screen → resident's Accept/Reject decision transmits back to the Guard's device in real time.
 
 ---
 
-## 16. Database Interaction Flow
+## 8. User Interaction Flow
 
-*Full per-API table read/insert/update/delete/transaction detail is given verbatim in `TRD.md` §11 ("Database Usage") and is not reproduced in full here to avoid duplication — see that table for the authoritative per-API breakdown. Key patterns documented across all operations:*
-
-- **Tables Read/Updated/Created/Deleted:** Per Section 5 (screen-level) and TRD.md §11 (API-level).
-- **Transactions:** Required for any operation writing to more than one table, with explicit examples: approving a resident + creating dashboard access; logging a payment + updating dues (RULES.md §5). Also explicitly required for: society creation, notice/poll creation, invoice generation, payment correction, complaint raising/status update, guest-request resident-response, guest QR scan (TRD.md §9, §11).
-- **Rollback Conditions:** Not explicitly enumerated beyond the general rule that any multi-table write uses a database transaction — if any statement in such a transaction fails, the entire operation rolls back. No per-API custom rollback logic is specified (TRD.md §11).
-
----
-
-## 17. Business Workflow
-
-*Every lifecycle explicitly described or directly derivable from a described lifecycle.*
-
-### 17.1 Complaint Lifecycle
-`open → in_progress → resolved → closed` (Database Design §4.12 ENUM). Every transition recorded in `complaint_status_history` (old_status, new_status, changed_by, note). Only Admin changes status (TRD.md §8 item 7).
-
-### 17.2 Visitor / Guest Lifecycle
-Two parallel paths, both terminating in `gate_activity_logs`:
-- **Guard-initiated:** `guest_approval_requests` created (`pending`) → resident decides (`accepted`/`rejected`/`timed_out`) → on accept, `gate_activity_logs` entry created.
-- **Resident pre-registered:** `guests` created with `valid_from`/`valid_until` → guard scans → validity checked → `used_at` set (single-use) → `gate_activity_logs` entry created.
-
-### 17.3 Notice Lifecycle
-Created (`notice` or `poll` kind) → viewed (tracked per-resident in `notice_views`) → (if poll) voted (`poll_votes`) until `poll_closes_at` → results/view-count visible to Admin.
-
-### 17.4 Poll Lifecycle
-Created with ≥2 `poll_options` (service-layer-enforced) → resident casts one vote per poll (service-layer-enforced) → closes at `poll_closes_at` → Admin views aggregate results.
-
-### 17.5 Invoice Lifecycle
-`draft → issued → paid → overdue → cancelled` (Database Design §4.9 ENUM, carried into Drizzle Schema §4). Generated with line items (sum must equal total) → resident pays → `payments` record links back.
-
-### 17.6 Payment Lifecycle / State Transition (PRD.md §4A.IX, exact and complete)
-```
-pending → paid
-paid → corrected
-corrected → paid
-```
-No other transitions are documented. Original transaction data is immutable; every edit creates a new audit record (actor, timestamp, reason) rather than modifying the original entry. Residents are notified via in-app + email. Corrected amounts sync receipt, dues, and completed-dues records; the prior receipt is marked deprecated and a replacement receipt is generated and shared via email/WhatsApp.
-
-Independently, `payments.status` itself carries the ENUM `created, success, failed, refunded` (Database Design §4.11) — the relationship between this ENUM and the `pending/paid/corrected` transition set above is **not explicitly reconciled in any source document**; both are carried forward as documented rather than merged by assumption.
-
-### 17.7 Resident (Join Request) Lifecycle
-`pending → approved` or `pending → rejected` (`society_members.status` ENUM also includes `removed` — Database Design §4.3), decided by Admin.
-
-### 17.8 SOS Alert Lifecycle
-`active → acknowledged → resolved` (Database Design §4.23 ENUM). Never deleted.
-
-### 17.9 Guest Approval Request Lifecycle
-`pending → accepted` / `pending → rejected` / `pending → timed_out` (Database Design §4.21 ENUM).
-
-### 17.10 Invite Lifecycle
-`sent → accepted` / `sent → expired` / `sent → revoked` (Database Design §4.4 ENUM).
+- **Real-Time Visitor Verification popup (Resident):** Interactive popup appears on guest/delivery arrival → one-tap Accept or Reject → decision instantly transmitted to guard's device.
+- **Guard Visitor Entry Logging:** Guard fills a simplified form (Name, Purpose, Vehicle Number, Target Flat) → submits → status updates to Approved/Green or Denied/Red based on resident's response.
+- **Pre-Approved Guest QR Generator:** Resident sets guest/cab/service-personnel details plus a valid date/time window → app generates a shareable, time-bound QR → shared via WhatsApp/SMS → guest presents QR at gate → Guard scans via Universal QR Access Scanner → timestamp validated → entry logged without a phone call.
+- **Universal QR Access Scanner (Guard):** Also reads Amenity Booking passes, validating timestamp and logging entry.
+- **Move-In/Move-Out Truck Scanner (Guard):** Scans the tenant/owner's Gate Pass QR → screen clearly indicates whether Admin NOC is Approved.
+- **Two-Way SOS:** Resident's one-tap SOS button sounds an alarm on the Guard dashboard, alerts Admin, and notifies emergency family contacts, with direct phone dialing to local emergency services; Guard can also manually broadcast a campus-wide or block-specific emergency alarm to all resident dashboards.
+- **Notification tap:** Tapping any notification deep-links directly to its relevant module screen (Admin, Resident, Guard).
 
 ---
 
-## 18. State Transition Flow
+## 9. Forms & Submission Flow
 
-*Consolidated list of every ENUM/state machine explicitly given in the source documents (Database Design §4, Drizzle Schema §4).*
-
-| Entity | States | Source |
-|---|---|---|
-| `societies.status` | `active`, `suspended` | Database Design §4.1 |
-| `society_members.status` | `pending`, `approved`, `rejected`, `removed` | Database Design §4.3 |
-| `invites.status` | `sent`, `accepted`, `expired`, `revoked` | Database Design §4.4 |
-| `financial_ledger_entries.type` | `income`, `expense` | Drizzle Schema §4 |
-| `invoices.status` | `draft`, `issued`, `paid`, `overdue`, `cancelled` | Drizzle Schema §4 |
-| `payments.status` | `created`, `success`, `failed`, `refunded` | Database Design §4.11 |
-| `payments` (PRD business transition, distinct set) | `pending → paid`, `paid → corrected`, `corrected → paid` | PRD.md §4A.IX |
-| `complaints.status` | `open`, `in_progress`, `resolved`, `closed` | Database Design §4.12 |
-| `notices.kind` | `notice`, `poll` | Database Design §4.14 |
-| `chat_channels.channel_type` | `community`, `admin_broadcast` | Database Design §4.18 |
-| `gate_activity_logs.direction` | `entry`, `exit` | Database Design §4.22 |
-| `guest_approval_requests.status` | `pending`, `accepted`, `rejected`, `timed_out` | Database Design §4.21 |
-| `sos_alerts.status` | `active`, `acknowledged`, `resolved` | Database Design §4.23 |
-| `emergency_contacts.service_type` | `police`, `fire`, `ambulance`, `hospital`, `other` | Database Design §4.24 |
-| `notifications.type` | `finance`, `complaint`, `notice`, `poll`, `guest`, `sos`, `chat`, `system` | Database Design §4.25 |
-
----
-
-## 19. Edge Cases
-
-*Every edge case explicitly named in the source documents — none invented.*
-
-1. A guard or resident request to join a society is rejected — history should be visible to the admin (Database Design §1.6).
-2. A pre-registered guest QR is scanned after expiry — must fail at the read path, not depend on the guard remembering the expiry (Database Design §1.6, §4.20).
-3. A resident deletes their account — family members, vehicles, and their invoices/payments must not vanish (financial history is regulatory) — this is a soft-delete cascading concern, not a hard delete (Database Design §1.6).
-4. Two devices approve/reject a guest request simultaneously — resolved via a single authoritative status with optimistic concurrency (`version` column), not last-write-wins (Database Design §1.6, §4.21).
-5. A poll with no options — must be prevented at the service layer since a DB CHECK can't enforce a minimum child-row count (Database Design §1.6, §4.15).
-6. Duplicate guest requests from the same guard within 5 minutes of a decision — return the cached result rather than opening a new decision (Design.md §3).
-7. Payment webhook delivered more than once — deduplicated via `idempotency_key` (RULES.md §7; Database Design §4.11).
-8. Payment webhook signature mismatch — must be explicitly handled (RULES.md §7).
+| Form | Filled By | Key Fields | Submission Result |
+|---|---|---|---|
+| Society Creation | Admin | Address, Structural Layout (Wings/Blocks/Flat numbers) | Generates society's backend architecture/settings; Admin Dashboard access |
+| Resident Join Request | Resident | Society selection, flat number, occupancy status (Owner/Tenant) | Pending resident request; requires Admin verification before dashboard access |
+| Guard Join Request | Guard | Society selection, assignment gate | Pending guard request; requires Admin approval before dashboard access |
+| Digital Rental Onboarding | Tenant-Resident | Basic tenancy details | Profile linked to Landlord's account for rapid verification |
+| Ledger Entry | Admin (ledger editor) | Type (income/expense), description, receipt/invoice attachment | Entry submitted; residents auto-notified |
+| Complaint | Resident | Issue description, photo attachments | Complaint raised with status tracking |
+| Notice / Poll | Admin | Title, description, attachments, poll options (if poll) | Published to resident feed; push notification sent |
+| Guest Pre-Registration | Resident | Guest/cab/service-personnel details, valid date/time window | Time-bound, shareable QR code generated |
+| Visitor Entry Log | Guard | Name, Purpose, Vehicle Number, Target Flat | Triggers resident approval popup |
+| Amenity Booking | Owner-Resident, Tenant-Resident | Amenity, booking slot | Booking created per amenity's rules/rates |
+| Move-In/Move-Out Gate Pass Request | Owner-Resident, Tenant-Resident | Date, moving company details, vehicle number | Sent for Admin/Landlord approval; QR generated once approved |
+| Payment Correction | Admin | Correction reason (mandatory), new status | Immutable audit record created; deprecated + replacement receipt generated |
+| Tenant Link | Landlord | Tenant data (approve/link) | Tenant profile linked to flat |
+| Tenant Unlink / Lease Termination | Landlord | Effective date | Stateful transition; historical linkage record preserved |
+| NOC Vault Document Upload | Landlord | Property deed / share certificate / tax receipt | Securely stored; access/downloads audited |
+| Amenity Creation | Admin | Asset name, hourly/daily rate, cleaning deposit, usage rules | Bookable amenity created |
 
 ---
 
-## 20. Constraints
+## 10. Approval & Verification Flow
 
-### Business Constraints
-See Section 17 (lifecycles/state machines) and TRD.md §8 (21 numbered business constraints) — key highlights: financial ledger admin-only with mandatory resident notification; poll minimum-2-options and one-vote-per-poll (service-layer only); admin-broadcast channel admin-post-only; complaint status admin-only with immutable history; guest QR single-use/time-boxed; guest-approval popup role-verified-resident-only with atomic one-decision-rule and 5-minute duplicate cache; fixed payment-correction transition set with immutable original + audit trail; mandatory `society_id` tenant scoping on every query; mandatory role+society-ID in every auth payload; financial/safety/audit records never hard-deleted.
+**Resident onboarding approval:** Resident submits join request (with valid invitation or verified flat assignment) → Admin cross-checks self-entered data against existing society records, checks for duplicate-flat, logs the action → Admin Approves or Rejects → on Approve, dashboard access is granted (role-separation between Admin, Resident, Guard is preserved); no legal document upload is required at any point in this flow.
 
-### Technical Constraints
-Node.js + Express, TypeScript strict mode, PostgreSQL + Drizzle ORM, Zod validation, Redis + BullMQ, Razorpay, Socket.IO/`ws`, S3-compatible storage, `pdfkit`/`puppeteer`, `qrcode`/`html5-qrcode`, WhatsApp Business API/Gupshup/Twilio + `nodemailer`/Resend/SendGrid, `pino`, `vitest`/`jest`+`supertest`, `dotenv`, `i18next` (RULES.md §4).
+**Guard onboarding approval:** Guard submits request referencing a verified gate assignment → Admin approval required before the Guard dashboard activates.
 
-### API Constraints
-No required headers, file upload limits, rate limits, or search/sort/filter query-param contract are specified anywhere (TRD.md §10). Pagination *strategy* (cursor-based/keyset) is specified; a fixed page size is not.
+**User & Tenancy Approval Engine (Admin):** Accept, reject, or invite new homeowners and tenants; approvals depend on identity verification, ownership/tenancy validation, duplicate-flat prevention, and audit logging rather than self-entered data alone; pending applicants remain restricted until verification completes.
 
-### Database Constraints
-26 tables, all with UUID PKs, `society_id` tenant scoping (except two intentionally-nullable platform-default cases), full CHECK/UNIQUE/FK constraint set as documented in Database Design §7–§9 and Drizzle Schema §3–§4.
+**Financial change approval (maker-checker):** Ledger editors submit entries; bank-account administrators separately manage account linkage/authorization; maker-checker approval applies to financial changes, with every edit/correction producing an immutable, versioned audit record.
 
-### Validation Constraints
-Field-level rules per Section 5's per-screen entries and TRD.md §7 (consolidated table).
+**Payment correction approval:** Admin-only, role-based; allowed transitions are Pending → Paid, Paid → Corrected, Corrected → Paid; a mandatory correction reason is captured with each edit.
 
-### Role Constraints
-Per Section 2 (User Roles) and the authorization matrix reproduced in Section 6 of the original TRD (Section 5 of this document, per-screen).
+**Move-In/Move-Out NOC approval:** Resident/Tenant submits a Gate Pass request → Admin (or Landlord, for tenant move-out) reviews → pending maintenance dues must be cleared → Admin issues digital NOC/approves → QR code generated for the moving truck → Guard verifies NOC-Approved status at the gate via the Truck Scanner.
+
+**Tenant unlink/lease termination approval:** Landlord initiates → requires an effective date, explicit landlord approval, and authenticated action logging → historical tenant linkage record is preserved (not deleted).
+
+**Remote NOC Vault approval:** Landlord's remote NOC approvals and Move-Out Gate Pass co-signing require explicit authenticated approval; vault access boundaries are enforced; downloads/accesses are audited.
 
 ---
 
-## 21. Missing Information
+## 11. Payment Flow
 
-*Consolidated from every "not specified" / "flagged" / "open question" callout across all seven source documents. This is the authoritative gap list — nothing here has been guessed at.*
-
-1. Exact environment variable names — not specified anywhere (Backend Architecture §5; TRD.md §18 item 1).
-2. Uniform success-response envelope shape — only the error shape is given (Backend Architecture §6; TRD.md §18 item 2).
-3. Auth mechanism: JWT vs. session (stated either/or, unresolved) (RULES.md §4; TRD.md §18 item 3, §19 Q1).
-4. Login mechanism: password vs. OTP-only (`users.password_hash` marked "required-with-an-asterisk") (Database Design §4.2, §14.6; TRD.md §19 Q2).
-5. Realtime library: Socket.IO vs. native `ws` (either/or, unresolved) (RULES.md §4; TRD.md §18 item 4, §19 Q3).
-6. PDF generation library: `pdfkit` vs. `puppeteer` (either/or, unresolved) (RULES.md §4; TRD.md §18 item 5, §19 Q4).
-7. Whether one `user` can belong to multiple societies — assumed "yes" by the Database Design document itself, flagged for confirmation (Database Design §1.5, §14.2; TRD.md §18 item 6, §19 Q5).
-8. Whether a resident can hold multiple units in the same society — assumed "yes, one row per unit," flagged for confirmation (Database Design §1.5, §14.4; TRD.md §18 item 7, §19 Q6).
-9. Guest/visitor data retention window (DPDP) — no number given; a 90-day placeholder is proposed, not decided (Database Design §1.5, §14.3; TRD.md §18 item 8, §19 Q7).
-10. Delete permission/policy for complaints, notices, and ledger entries — assumed soft-delete-only, admin-restricted, flagged for confirmation (Database Design §1.5, §14.1; TRD.md §18 item 9, §19 Q8).
-11. Ad-hoc "specific user" invoices vs. the monthly `billing_period` UNIQUE constraint — flagged as potentially conflicting, unresolved (Database Design §14.5; TRD.md §18 item 10, §19 Q9).
-12. Denormalized `vehicles.society_id` and `poll_votes.notice_id` columns — described as "recommended but not yet applied" (Database Design §7 note 3; Drizzle Schema §7 item 5; TRD.md §18 item 11, §19 Q10).
-13. File upload limits, allowed types, and upload-specific security rules — not specified (TRD.md §16, §18 item 12).
-14. Rate limiting — not specified (TRD.md §10, §18 item 13).
-15. Search/sorting/filtering API contract details (query param names, defaults) — not specified beyond index-implied filter/sort columns (TRD.md §10, §18 item 14).
-16. Required HTTP headers (auth token header name, API version header, etc.) — not specified (TRD.md §10, §18 item 15).
-17. Exact HTTP status code mapping per error class — not specified (TRD.md §12, §18 item 16).
-18. Vendor directory and staff attendance — named only in RULES.md's "Known Gaps to Track" list, zero feature/field/table detail anywhere; out of scope for this document (RULES.md §11; Database Design §1.5, §14.7; Backend Architecture §2.18; TRD.md §18 item 17).
-19. Logout flow — not specified anywhere in any source document.
-20. Refund flow — `payments.status` includes `refunded` as a value, but no refund trigger, API, or business rule is described (Database Design §4.11).
-21. Screen-to-screen navigation graph beyond onboarding and the Back/Home top-bar rules — not specified.
-22. Cancel and Exit navigation patterns (beyond the Guest Approval popup's Escape behavior) — not specified.
-23. Dashboard widget/card layout, count, and data-loading behavior — not specified beyond "a specific button for every feature."
-24. Whether invoice generation itself triggers a resident notification (distinct from payment correction, which explicitly does) — not specified.
-25. Whether complaint status changes notify the resident — not specified.
-26. Secure headers, CSRF, and XSS prevention measures — not specified (TRD.md §13).
-27. Reconciliation between `payments.status` (`created/success/failed/refunded`) and the PRD's `pending/paid/corrected` correction-transition set — not explicitly reconciled in any source document.
+1. Resident views pending maintenance or water bills in the Payment Portal.
+2. Resident pays digitally via UPI/Cards/NetBanking.
+3. On successful payment, resident instantly downloads or shares the official payment receipt via WhatsApp or email.
+4. Dues & Ledger History updates — bill moves from Pending Dues to Completed Dues, with the historical statement downloadable.
+5. **Admin correction path:** If a discrepancy exists, Admin corrects the payment via the fixed transition set (Pending → Paid, Paid → Corrected, Corrected → Paid); the original transaction log remains immutable; the corrected amount automatically syncs the resident's receipt, pending dues, and completed dues tables; the prior receipt is marked Deprecated and a new replacement receipt is generated and emailed/WhatsApped to the resident.
+6. **Landlord path:** Landlord can pay on behalf of, or track, tenant payments; Tenant's payments may be routed through the landlord depending on billing routing rules (e.g., utility bills to Tenants, major repair funds to Landlords).
+7. **Billing generation (Admin):** Admin generates automated or ad-hoc maintenance bills for the entire society, specific wings, or individual flats, with bill splitting and routing.
 
 ---
 
-## 22. Open Questions
+## 12. Complaint Flow
 
-*Every open question explicitly raised by the source documents (verbatim from TRD.md §19), plus the additional gaps this document's own cross-check surfaced in Section 21.*
-
-1. Which auth mechanism is the team committing to — JWT (access+refresh) or session+Redis? This decides the shape of the auth payload and several middleware details.
-2. Is login password-based, OTP-only, or both? This decides whether `users.password_hash` is truly `NOT NULL` or nullable.
-3. Socket.IO or native `ws` for realtime (guest popups, chat, activity feed, SOS)?
-4. `pdfkit` or `puppeteer` for invoice/receipt PDF generation?
-5. Can a single user hold memberships in more than one society? If not, `society_members`'s composite uniqueness needs to change.
-6. Can a resident hold more than one unit (flat) in the same society? Confirms whether "one row per unit" is the right model.
-7. What is the actual DPDP-compliant retention window for guest/visitor data — is 90 days acceptable, or does the business need a different number?
-8. Who is allowed to delete a complaint, notice, or ledger entry, and is deletion ever hard (vs. the assumed soft-delete-only, admin-restricted approach)?
-9. How should "invoice for a specific user" (ad-hoc) coexist with the monthly `(society_member_id, billing_period)` UNIQUE constraint on `invoices`?
-10. Should the two "recommended but not yet applied" denormalized columns (`vehicles.society_id`, `poll_votes.notice_id`) be added before Phase 1 migrations are written?
-11. What are the actual file upload limits/allowed types for attachments (receipts, notice documents)?
-12. What is the required uniform success-response envelope shape, to sit alongside the already-specified error shape?
-13. Are vendor directory and staff attendance planned for a future phase, and if so, when should their own PRD/design pass happen?
-14. Is there a logout flow, and if so, what does it do to the JWT/session (revoke, expire, both)?
-15. Is a refund flow planned, given `payments.status` already includes `refunded` as a value with no accompanying business rule?
-16. How should the ENUM-based `payments.status` (`created/success/failed/refunded`) and the PRD's business-level `pending/paid/corrected` transition set be reconciled — are they the same field described two ways, or two different concepts?
-17. Does invoice generation itself notify residents, matching the explicit notification behavior documented for financial ledger entries and payment corrections?
-18. Does a complaint status change notify the raising resident?
+1. Resident raises a complaint via Helpdesk & Complaint Logging, with photo attachments, for a flat-specific issue or common-area grievance.
+2. Complaint appears on Admin's Kanban-style or categorized feed of all resident complaints.
+3. Admin updates status: New → In-Progress → Resolved.
+4. Admin assigns internal staff (plumbers, electricians) and adds resolution notes.
+5. Resident tracks the complaint's status through to resolution.
 
 ---
 
-## 23. Complete End-to-End User Journey
+## 13. Visitor Management Flow
 
-### 23.1 Admin / Secretary Journey
-```
-Open App → Login → Select Role (Admin/Secretary)
-  ↓
-[New] New Society Setup (address, structure) → society settings generated
-  ↓
-Admin Dashboard
-  ↓
-Module (e.g., Financial Ledger) → Action (add expense entry + receipt)
-  ↓
-Database (insert financial_ledger_entries, attachments — transaction)
-  ↓
-API (POST /finance/ledger)
-  ↓
-Notification (residents auto-notified via BullMQ)
-  ↓
-Completion (entry visible in ledger)
-  ↓
-Logout (flow not specified in the provided documentation)
-```
+**Guard-initiated (walk-in guest):**
+1. Guard logs a walk-in guest, delivery agent, or cab via Visitor Entry Logging (Name, Purpose, Vehicle Number, Target Flat).
+2. System automatically triggers an approval prompt (Real-Time Visitor Verification popup) on the target resident's device.
+3. Resident taps Accept or Reject.
+4. Decision instantly transmits to the guard's device; entry status updates to Approved/Green or Denied/Red.
 
-### 23.2 Resident Journey
-```
-Open App → Login → Select Role (Resident)
-  ↓
-[New] Enter Society Name → Join Request → [Pending Admin Approval]
-  ↓ (on approval)
-Resident Dashboard
-  ↓
-Module (e.g., Payment Portal) → Action (pay pending invoice)
-  ↓
-Database (insert payments; webhook updates payments/invoices — transaction)
-  ↓
-API (POST /payments/:invoiceId/pay, POST /payments/webhook)
-  ↓
-Notification (receipt via WhatsApp/email/download, queued)
-  ↓
-Completion (receipt issued)
-  ↓
-Logout (flow not specified in the provided documentation)
-```
+**Resident-initiated (pre-registered guest):**
+1. Resident fills the Pre-Approved Guest QR Generator form: guest/cab/service-personnel details plus a valid date and time window.
+2. App generates a shareable, time-bound QR code, sent via WhatsApp/SMS to the guest.
+3. Guest presents the QR at the gate.
+4. Guard scans it via the Universal QR Access Scanner; the app validates the timestamp and logs the entry without requiring a phone call.
 
-### 23.3 Guard Journey
-```
-Open App → Login → Select Role (Guard)
-  ↓
-[New] Enter Society Name → Join Request → [Pending Admin Approval]
-  ↓ (on approval)
-Guard Dashboard
-  ↓
-Module (Guest Entry Logging) → Action (log new guest + destination)
-  ↓
-Database (insert guest_approval_requests)
-  ↓
-API (POST /guests/approval-requests)
-  ↓
-Notification (resident notified/approval popup, realtime)
-  ↓
-Completion (resident accepts/rejects; guard notified immediately)
-  ↓
-Logout (flow not specified in the provided documentation)
-```
+**Move-In/Move-Out truck flow:**
+1. Owner-Resident or Tenant-Resident submits a Move-In/Move-Out Gate Pass request (date, moving company, vehicle number).
+2. Admin (or Landlord, for tenant move-out) approves after confirming pending maintenance dues are cleared, issuing a digital NOC.
+3. QR code generated for the moving truck.
+4. Guard scans the QR via the Move-In/Move-Out Truck Scanner; screen indicates whether Admin NOC is Approved, preventing unauthorized shifting or property damage.
+
+**Gate activity visibility:** All of the above events populate the Gate Activity Monitor/Daily Gate Activity Log — Guard's view is scoped to their assigned gate and current operational window; Admin and Landlord may view broader activity reports; all logs are retained for 90 days and then deleted, with searches, exports, and access audited.
 
 ---
 
-## 24. Traceability Matrix
+## 14. Notification Flow
 
-*Reproduced and extended from `TRD.md` §20 — every requirement traced to its API(s), database table(s), business rule(s), and constraint(s).*
-
-| Requirement (PRD/RULES) | API(s) | Database Table(s) | Business Rule(s) | Constraint(s) |
-|---|---|---|---|---|
-| 3 roles, 3 dashboards (PRD §4) | Select Role, Create Society, onboarding-requests APIs | `society_members`, `societies` | Role determines dashboard/features | `role` ENUM check |
-| Admin invites/approves users (PRD §4A.I) | Invite User, Approve/Reject Request | `invites`, `society_members` | Approval creates dashboard access (transaction) | Composite UNIQUE on `society_members` |
-| Financial ledger, admin-only, notifies residents (PRD §4A.II) | Create/List/Get/Update/Delete Ledger Entry | `financial_ledger_entries`, `attachments`, `notifications` | Admin-only CRUD; auto-notify on new entry | `amount > 0` CHECK |
-| Complaint management (PRD §4A.III, §4-Resident.VI) | Raise/List/Get/Update Status Complaint | `complaints`, `complaint_status_history` | Only admin changes status; immutable history | FK CASCADE `complaint_id` |
-| Notices & polls, attachments, view/result tracking (PRD §4A.IV) | Create/List/Get/View/Vote Notice | `notices`, `poll_options`, `poll_votes`, `notice_views`, `attachments` | ≥2 poll options (service-layer); one vote per resident (service-layer, unresolved DB gap) | `kind`/`poll_closes_at` CHECK |
-| Community + admin-broadcast chat (PRD §4A.V) | List Channels, Get/Send Messages | `chat_channels`, `chat_messages` | Broadcast channel = admin-only sender | Composite UNIQUE `(society_id, channel_type)` |
-| Visitor entry/exit activity feed (PRD §4A.VI) | List Activity Feed | `gate_activity_logs` | Guard logs, admin/resident view | `(society_id, occurred_at)` index |
-| Invoice generation, split bills (PRD §4A.VII) | Generate/List/Get Invoice | `invoices`, `invoice_line_items` | Line-item sum must equal total (service/trigger) | UNIQUE `(society_member_id, billing_period)` (flagged unresolved for ad-hoc) |
-| SOS + emergency directory (PRD §4A.VIII, §4-Resident.IV, §4-Guard.V/VI) | Trigger/List/Resolve SOS, List Emergency Contacts | `sos_alerts`, `emergency_contacts` | Never hard-deleted | `(society_id, status)` index |
-| Payment edit/correction (PRD §4A.IX) | Edit/Correct Payment | `payments`, `invoices`, `audit_logs` | Fixed transition set; immutable original; audit record; receipt/dues sync | UNIQUE `razorpay_order_id`/`idempotency_key` |
-| Notification hub (PRD §4-Resident.I, §4-Guard.I) | List/Mark Read Notification | `notifications` | Deep-link on tap | `(society_member_id, read_at, created_at)` index |
-| Payment portal + receipt (PRD §4-Resident.II) | Create Payment Order, Webhook, Get Payment | `payments`, `invoices` | Razorpay-only, no raw card data | Idempotency key UNIQUE |
-| Family/vehicle management (PRD §4-Resident.III) | Family/Vehicle CRUD APIs | `family_members`, `vehicles` | Resident-owned, guard plate lookup | `age` CHECK 0–120 |
-| Dues tracking (PRD §4-Resident.V) | List Pending/Completed Dues | `invoices`, `payments` | Pending vs. completed split | `(society_id, status)` index |
-| Guest approval popup (PRD §4-Resident.VII; Design.md) | Guard Log Guest Arrival, Resident Respond | `guest_approval_requests`, `gate_activity_logs` | Role-verified resident only; one-decision rule; 5-min duplicate cache; optimistic concurrency | `version` column, CHECK on `gate_activity_logs` |
-| Pre-registered guest QR (PRD §4-Resident.VIII) | Pre-Register Guest, Scan Guest QR | `guests`, `gate_activity_logs` | Single-use, time-boxed, signed token | UNIQUE `qr_token`; CHECK `valid_until > valid_from` |
-| Guard guest logging + directory (PRD §4-Guard.II/III) | Guard Log Guest Arrival, List Activity Feed | `guest_approval_requests`, `gate_activity_logs` | Triggers resident notification | `(society_id, occurred_at)` index |
-| Guard QR scanner (PRD §4-Guard.IV) | Scan Guest QR | `guests`, `gate_activity_logs` | Expiry checked at read path | UNIQUE `qr_token` |
-| Multi-tenant isolation (RULES §5) | All APIs | All 26 tables | `society_id` on every business table, enforced every query | B-tree index on `society_id` everywhere |
-| Async work never blocks response (RULES §5) | Finance, Notices, Payments, Guest-management APIs | — | Notifications/receipts/PDF/WhatsApp/email via BullMQ | — |
-| Central error handling (RULES §7) | All APIs | — | Typed error classes → uniform JSON error shape | `{ error: { code, message } }` |
-| DPDP compliance (RULES §9) | Family/vehicle, guest-management APIs | `family_members`, `vehicles`, `guests` | Retention window for guest/visitor data (90-day placeholder, unresolved) | — |
-| Three-language support (PRD §4, RULES §10) | All UI-facing endpoints (response content driven by locale) | — | English/Hindi/Gujarati string catalogs, no hardcoded strings | — |
-| Senior-citizen-friendly, minimal dashboards (PRD §4) | Dashboard-serving endpoints | — | Role-specific, non-branching dashboard components | — |
+- **Notification Hub (Resident, Guard):** Centralized feed for maintenance alerts, visitor arrivals, notices, and payment reminders; tapping a notification deep-links to the relevant module.
+- **New financial ledger entry:** Residents are automatically notified with the entry's description.
+- **New notice/poll:** Push notification automatically triggers to resident devices on creation.
+- **Guest arrival / guard-initiated request:** Real-time popup notification sent to the target resident.
+- **Resident's accept/reject decision:** Guard notified immediately, in either direction.
+- **Payment correction:** Resident notified (in-app + email) of the correction; replacement receipt shared via email/WhatsApp.
+- **SOS trigger (resident):** Alarm sounds on Guard dashboard; Admin alerted; emergency family contacts notified.
+- **SOS broadcast (guard):** Campus-wide or block-specific emergency alarm sent to all resident dashboards.
+- **Security Notification Center (Guard):** Real-time feed of resident approvals, SOS alerts, and admin security directives.
 
 ---
 
-*End of App Web Flow Document. Every section traces to one or more of the seven source documents; unresolved items are called out inline as "Not specified in the provided documentation" rather than resolved by assumption, per the Master Prompt's Rules 1–10.*
+## 15. Error & Empty States
+
+- All API errors follow a uniform JSON error shape (`{ error: { code, message } }`); internal error details/stack traces are never shown to the user in production.
+- A guest QR scanned after its expiry fails validation at the gate (Universal QR Access Scanner / Move-In/Move-Out Truck Scanner).
+- A failed guest-approval request shows an inline error with a timestamp; the resident can retry or dismiss and will receive the notification later.
+- Duplicate-click submissions on the guest-approval popup are prevented — buttons disable on first click and are not re-submittable until a response or error is returned.
+
+---
+
+## 16. Complete End-to-End User Journey
+
+**Admin:** Login → Select Role → Create Society → Admin Dashboard → Approve pending Resident/Guard requests → Manage Financial Ledger, Complaints, Notices/Polls, Community Hub, Gate Activity Monitor, Billing & Invoices, Emergency & SOS, Payment Corrections, Move-In/Move-Out NOC approvals, Amenity Rental setup.
+
+**Owner-Resident:** Login → Select Role (Resident, Owner) → Await Admin approval → Dashboard → Pay bills via Payment Portal → Manage Household & Vehicle Directory → Approve/reject visitor popups → Pre-register guests → Vote in AGM/polls → Book amenities → Chat in Society Square → Request Move-In/Move-Out Gate Pass when shifting → Trigger SOS if needed.
+
+**Landlord (Non-Resident Owner):** Login → Select Role (Resident, Owner) → Await Admin approval → Dashboard → Link/manage Tenant via Tenant Governance Dashboard → Store documents in NOC Vault → Track/pay tenant maintenance payments → Approve tenant move-out gate passes → Participate read-only in Society Square, vote in AGM/polls.
+
+**Tenant-Resident:** Login → Select Role (Resident, Tenant) → Digital Rental Onboarding (link to Landlord) → Await Admin/Landlord verification → Dashboard → Pay routed bills → Manage household/vehicle details → Respond to visitor popups → Pre-register guests → Vote in non-binding polls → Book amenities → Request Move-In/Move-Out Gate Pass when moving out, generating a truck QR on approval.
+
+**Guard:** Login → Select Role (Guard) → Society/Gate selection → Await Admin approval → Dashboard → Log walk-in visitors (triggers resident approval popup) → Scan Pre-Approved Guest QR / Amenity Booking passes → Scan Move-In/Move-Out Truck passes (checks NOC-Approved status) → View assigned-gate Daily Activity Log → Respond to SOS alerts / broadcast emergency alarms → Reference Emergency Services Manual.
+
+---
+
+## 17. Navigation Summary
+
+- Three top-level role entry points after login: Admin, Resident (sub-routed to Owner-Resident / Landlord / Tenant-Resident), and Guard.
+- Onboarding for Resident and Guard is gated behind Admin approval; Resident onboarding additionally requires identity/ownership-tenancy/flat-assignment verification and duplicate-flat prevention, with no mandatory legal-document uploads.
+- Admin Dashboard fans out into eleven core modules, each reached via a single-tap primary action button: User & Tenancy Approval Engine, Financial & Accounting Ledger, Complaint & Ticket Management, Notice Board & Polling Booth, Community Communication Hub, Gate Activity Monitor, Billing & Invoice Generator, Emergency & SOS Administration, Payment Edit & Audit Trail, Move-In/Move-Out (NOC) Management, and Amenity Rental Manager.
+- Resident Dashboard shows eight Universal features to every sub-role, plus two Landlord-specialized features (Tenant Governance Dashboard, Remote Property Tax & NOC Vault) and two Tenant-specialized features (Digital Rental Onboarding, Move-In/Move-Out Gate Pass Request); several Universal/Admin-defined features (AGM voting, Amenity Rentals, SOS/Emergency Directory, Community Chat write-access) are gated per sub-role by the Resident Sub-Role Dashboard Matrix.
+- Guard Dashboard fans out into seven modules: Security Notification Center, Visitor Entry Logging, Daily Gate Activity Log, Universal QR Access Scanner, Move-In/Move-Out Truck Scanner, Two-Way SOS Alert System, and Emergency Services Manual.
+- Cross-role real-time transitions exist between Guard's Visitor Entry Logging and Resident's Real-Time Visitor Verification popup, and between Resident's SOS Trigger / Guard's SOS Broadcast and the receiving role's dashboard.
+- Notifications are the primary cross-cutting navigation shortcut across all three dashboards, deep-linking directly into the relevant module screen.
