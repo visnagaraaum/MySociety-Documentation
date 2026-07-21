@@ -1,902 +1,836 @@
-# MySociety — Database Design Document
-*(Society Management SaaS — pre-implementation architecture, derived from PRD.md and RULES.md)*
+# Database Design
+
+**Project:** MySociety (formerly "IN-OUH") — Society Management SaaS
+**Source documents:** `PRD.md`, `TRD.md`, `Rules.md`, `AppWebFlow.md` (User Flow & Navigation Document), `BackendArchitecture.md`
+**Scope note:** Every table, column, relationship, and constraint below is drawn directly from the five source documents. Where a document does not specify a detail, this document states: *"Not specified in the provided project documents."*
 
 ---
 
-# 1. Requirement Analysis
+## 1. Database Overview
 
-## 1.1 Modules identified
-1. **Identity & Access** — users, roles, society membership, onboarding/join-requests, invites
-2. **Society Configuration** — society profile, address, structure, settings
-3. **Finance** — ledger (income/expense), invoices, split maintenance bills, payments (Razorpay), dues
-4. **Complaints** — raise, track, resolve
-5. **Notices & Polls** — announcements, polls with voting, view/engagement tracking
-6. **Communication** — society-wide chat, admin-only broadcast channel
-7. **Gate & Visitor Management** — guard-logged guests (real-time approval), resident-pre-registered guests (QR), activity/directory log
-8. **Safety** — SOS alerts, emergency services directory
-9. **Notifications** — cross-cutting hub feeding every module above
-10. **Family & Assets** — resident family members, vehicles
-11. **Audit/Compliance** — audit trail, DPDP-aligned retention
+**Why PostgreSQL:**
+The backend is explicitly documented as a multi-tenant system where every society is a tenant, scoped by a `society_id` column enforced on every business table and every query (Rules.md Section 5; TRD.md Section 9). PostgreSQL is the relational database named across all source documents (TRD.md Section 1; BackendArchitecture.md Section 2) to support this tenant-scoped relational model, along with UUID primary keys, foreign-key relationships, CHECK constraints, and composite unique constraints described throughout the TRD.
 
-## 1.2 User roles
-`admin` (Secretary/Admin), `resident`, `guard` (Security). A single **person** (user) may in theory belong to more than one society or hold different roles in different societies (e.g., a secretary in one society who is a resident of another) — RULES.md doesn't forbid this, so the design keeps **identity** (`users`) separate from **role-in-a-society** (`society_members`).
+**Why Drizzle ORM:**
+Drizzle ORM is the ORM named in the source documents for accessing PostgreSQL from the Node.js/Express backend (Rules.md Section 4; TRD.md Section 1). The documents specify that the query builder is used directly, with raw SQL reserved only for migrations or proven performance cases — never raw string concatenation, to avoid SQL injection (Rules.md Section 6). Database access via Drizzle is treated as owned inside each module's service layer; a distinct "repository" layer is not specified in the provided project documents.
 
-## 1.3 Business rules pulled from PRD/RULES
-- Every table needs a `society_id` tenant column; no cross-tenant leaks (RULES §5).
-- Role + society ID must be present in every auth payload (RULES §4).
-- QR codes for guests must be single-use / time-boxed, never static (RULES §6).
-- Financial entries must notify residents; money flows go through Razorpay only, no raw card data stored (RULES §4, §9).
-- Guest/visitor data is a sensitive third-party category needing a defined retention window (RULES §9, DPDP Act 2023).
-- i18n (EN/HI/GU) is a UI-layer concern, not a schema concern, but any user-facing enum label needs a translation key rather than a hardcoded string.
-
-## 1.4 Hidden entities (not explicit in PRD but required to satisfy the described behavior)
-- **Attachments** — the PRD describes attaching a receipt/document to expenses, notices, and complaints; this repeated need is modeled once as a polymorphic entity rather than three duplicated file columns.
-- **Notifications** — the "resident gets notified" language recurs in finance, notices, guest-approval, and SOS; a single notification hub table backs the "notification hub" screens for both resident and guard.
-- **Join Requests** — PRD describes resident/guard requesting to join a society by name, pending admin approval. This is a *status* on membership, not a separate concept, so it's folded into `society_members.status`.
-- **Complaint status history** — PRD says residents can see "in process" complaints; a single `status` column can't show *when* it changed or *who* changed it, so a history table is added.
-- **Notice views** — PRD explicitly asks to track "how many residents saw them."
-- **Gate activity log** — distinct from `guests` (a guest *record*) — this is the actual entry/exit *event* log the PRD calls "activity page."
-- **Emergency contacts directory** — could be global (same for all societies) or per-society; modeled as per-society with a nullable override so admins can add local numbers while a platform-wide default list exists.
-- **Audit log** — not named in PRD, but required to satisfy "financial details... admin/secretary only" and DPDP accountability.
-
-## 1.5 Missing requirements / open questions (flagged per RULES §8 — "ask, don't invent")
-- PRD doesn't specify who can *delete* a complaint, notice, or ledger entry, or whether deletion is ever allowed (assume **soft delete only**, admin-restricted — flagged for confirmation).
-- No explicit multi-society-per-user rule is stated; assumed **allowed** (see §1.2) — flagged for confirmation, since it affects the primary key of `society_members`.
-- No retention period is given for guest/visitor data — DPDP requires *a* defined window; a placeholder of 90 days is proposed, not decided.
-- PRD doesn't say whether a resident can have multiple units/flats in the same society (e.g., owns 2 flats). Assumed **yes**, one `society_members` row can represent one unit, so an owner with 2 flats has 2 rows — flagged for confirmation since it changes how "resident" maps to "unit."
-- Vendor directory and staff attendance are listed only in RULES §11 "Known Gaps," with no feature detail in PRD — **out of scope for this schema pass**, no tables designed for them yet.
-
-## 1.6 Edge cases considered
-- A guard or resident request to join a society is rejected — history should be visible to the admin.
-- A pre-registered guest QR is scanned after expiry — must fail at the read path, not depend on the guard remembering the expiry.
-- A resident deletes their account — family members, vehicles, and their invoices/payments must not vanish (financial history is regulatory), so this is a soft delete cascading concern, not a hard delete.
-- Two devices approve/reject a guest request simultaneously — the request needs a single authoritative status with optimistic concurrency (a `version` column), not last-write-wins silently.
-- A poll with no options — must be prevented at the service layer, but the schema should make "poll notice with zero options" structurally awkward to catch it (checked in §7 constraints).
+**Database Goals (as stated across the source documents):**
+- Strict multi-tenant isolation — no cross-tenant data leaks, ever (Rules.md Section 5).
+- Data integrity for financial, safety, and audit records — several tables are documented as immutable (no delete), and payment/ledger corrections must never overwrite original entries (PRD.md Section 4A.IX; TRD.md Sections 8, 9).
+- Support for role-based and resident-sub-role-based authorization enforced at the server, not the UI (PRD.md Section 4; TRD.md Section 6).
+- Support for asynchronous, queued work (notifications, receipts, PDFs) so the database is never blocked by synchronous heavy operations (Rules.md Section 5).
+- Predictable performance at scale via keyset pagination and targeted indexing (TRD.md Section 17).
 
 ---
 
-# 2. Modules → Entities Map
+## 2. Core Tables
 
-| Module | Entities |
-|---|---|
-| Identity & Access | `users`, `society_members`, `invites` |
-| Society Configuration | `societies` |
-| Finance | `financial_ledger_entries`, `invoices`, `invoice_line_items`, `payments` |
-| Complaints | `complaints`, `complaint_status_history` |
-| Notices & Polls | `notices`, `poll_options`, `poll_votes`, `notice_views` |
-| Communication | `chat_channels`, `chat_messages` |
-| Gate & Visitor Mgmt | `guests`, `guest_approval_requests`, `gate_activity_logs` |
-| Safety | `sos_alerts`, `emergency_contacts` |
-| Notifications | `notifications` |
-| Family & Assets | `family_members`, `vehicles` |
-| Shared/Cross-cutting | `attachments`, `audit_logs` |
+*Every table, column, and note below is derived from TRD.md Sections 2–17 (API Inventory, API Details, Validation Rules, Business Constraints, Technical Constraints, Performance Constraints) and cross-referenced against PRD.md, Rules.md, the User Flow document, and BackendArchitecture.md. TRD.md states the schema totals 26 core tables; those 26 are documented below. Three additional modules introduced by the revised PRD (`tenancy-governance`, `move-in-move-out`, `amenity-rental`) have no accompanying table/column detail in any source document and are called out separately at the end of this section rather than invented.*
 
----
+### Societies
 
-# 3. Entities — Purpose & Ownership
+**Purpose:** Stores each society (tenant) created during Admin onboarding — address and structural layout.
 
-For each entity: why it exists, module, who creates/updates/deletes/views it.
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| address_line1 | Text | Required | Society address |
+| address_line2 | Text | Optional | Society address (secondary line) |
+| city | Text | Required | Society city |
+| state | Text | Required | Society state |
+| pincode | Text | Required | Must match pattern `^[0-9]{6}$` |
+| structure_config | JSON/JSONB | Required | Structural layout (wings/blocks/flat numbers); must be a JSON object |
+| default_language | Text | Not specified | Default of English/Hindi/Gujarati for the society — presence implied by onboarding flow, exact field optionality not specified in the provided project documents |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
 
-| Entity | Why it exists | Module | Created by | Updated by | Deleted by | Viewed by |
-|---|---|---|---|---|---|---|
-| `societies` | Root tenant record — everything scopes to one | Config | Admin (onboarding) | Admin | Platform ops only (soft) | Admin, Resident, Guard (own society) |
-| `users` | Global identity, independent of any society | Identity | Self (signup) | Self | Self (soft, GDPR/DPDP erasure) | Self; Admin sees society members |
-| `society_members` | Role + status of a user inside one society | Identity | Self (request) or Admin (invite) | Admin (approve/reject/role change) | Admin | Admin (all); self (own row) |
-| `invites` | Admin-initiated invite token, vs. self-service join request | Identity | Admin | Admin (revoke) / System (on accept) | Admin | Admin |
-| `family_members` | Resident's household, referenced by gate approval flows | Family | Resident | Resident | Resident (soft) | Resident (own), Admin (society) |
-| `vehicles` | Resident's vehicles, referenced by gate/security | Family | Resident | Resident | Resident (soft) | Resident (own), Admin, Guard (plate lookup) |
-| `attachments` | One reusable file-reference table for receipts/documents/media | Shared | Any authenticated actor per entity type | — (immutable) | Owning-entity's deleter | Whoever can view the owning record |
-| `financial_ledger_entries` | Income/expense entries — the society's books | Finance | Admin | Admin | Admin (soft) | Admin only |
-| `invoices` | Bill generated for a resident/unit (maintenance, split, ad hoc) | Finance | Admin | Admin (before payment), System (status) | Admin (soft, only if unpaid) | Resident (own), Admin (all) |
-| `invoice_line_items` | Line-level breakdown of a split maintenance invoice | Finance | Admin / System | Admin (before payment) | Cascades with invoice | Resident (own), Admin |
-| `payments` | Razorpay transaction record against an invoice | Finance | System (webhook) | System | Never (financial record) | Resident (own), Admin |
-| `complaints` | Resident-raised issue, tracked to resolution | Complaints | Resident | Admin (status), Resident (details, if open) | Admin (soft) | Resident (own/all per PRD "all complaints"), Admin |
-| `complaint_status_history` | Immutable trail of status changes | Complaints | System (on status change) | — (immutable) | Never | Resident, Admin |
-| `notices` | Announcement or poll, admin-authored | Notices | Admin | Admin | Admin (soft) | Resident, Admin |
-| `poll_options` | Choices for a poll-type notice | Notices | Admin | Admin (before first vote) | Cascades with notice | Resident, Admin |
-| `poll_votes` | One resident's vote on one poll | Notices | Resident | Resident (change vote, if allowed) | Resident (retract, if allowed) | Admin (aggregate + per-voter), Resident (own) |
-| `notice_views` | Read-receipt for engagement tracking | Notices | System (on view) | — | Never | Admin (aggregate) |
-| `chat_channels` | Society-wide group + admin-broadcast channel | Comms | System (on society creation) | Admin (settings) | Never | All society members |
-| `chat_messages` | Individual chat message | Comms | Any member (society channel) / Admin only (broadcast channel) | Sender (edit window) | Sender/Admin (soft) | Channel members |
-| `guests` | Resident-pre-registered visitor + QR token | Gate | Resident | Resident (before valid_from) | Resident/System (on expiry) | Resident (own), Guard (on scan) |
-| `guest_approval_requests` | Guard-initiated real-time ask to a resident | Gate | Guard | Resident (accept/reject) | Never (audit) | Resident, Guard |
-| `gate_activity_logs` | The actual entry/exit event record | Gate | Guard / System (on QR scan) | — (immutable) | Never (audit; retention job only) | Admin, Guard, Resident (own visitors) |
-| `sos_alerts` | Emergency trigger from resident or guard | Safety | Resident or Guard | Admin/Guard (resolve) | Never (audit) | Admin, Guard, triggering resident |
-| `emergency_contacts` | Local emergency services directory | Safety | Admin (per-society) or System (platform default) | Admin | Admin (soft) | All society members |
-| `notifications` | Per-user notification feed entry | Notifications | System | Recipient (mark read) | Recipient (soft) | Recipient only |
-| `audit_logs` | Who did what, for compliance/debugging | Shared | System | — (immutable) | Never | Admin (own society), Platform ops |
+**Note:** `societies` has no `created_by` column — the founding Admin is captured via the first `society_members` row instead (TRD.md Section 4.2).
 
 ---
 
-# 4. Table Design
+### Users
 
-> Conventions used throughout: `id` = UUID v4 primary key on every table (safe to expose, no sequential-ID enumeration risk across tenants). All money columns are `NUMERIC(12,2)` in **INR**, stored as decimal rupees (not paise) since Razorpay's SDK already handles paise conversion at the API boundary — flagged as a design decision, confirm before implementation. All timestamps are `TIMESTAMPTZ`, stored UTC.
+**Purpose:** Stores registered users who authenticate into the platform, before role/society context is established.
 
-## 4.1 `societies`
-**Purpose:** Root tenant. One row = one residential society.
-
-| Column | Type | Req | Null | Default | Example | Business meaning |
-|---|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | `b1e2...` | Tenant key referenced by every other table |
-| name | VARCHAR(150) | Y | N | — | "Shreeji Residency" | Display name |
-| address_line1 | VARCHAR(255) | Y | N | — | "Plot 12, Nr. Ring Road" | |
-| address_line2 | VARCHAR(255) | N | Y | NULL | "Behind XYZ Mall" | |
-| city | VARCHAR(100) | Y | N | — | "Ahmedabad" | |
-| state | VARCHAR(100) | Y | N | — | "Gujarat" | |
-| pincode | VARCHAR(10) | Y | N | — | "380015" | |
-| structure_config | JSONB | Y | N | `{}` | `{"wings":["A","B"],"floors":14,"units_per_floor":4}` | Flexible society layout (wings/floors/units) — deliberately denormalized (see §6) |
-| default_language | ENUM(`en`,`hi`,`gu`) | Y | N | `en` | `gu` | Default UI language for new members of this society |
-| status | ENUM(`active`,`suspended`) | Y | N | `active` | | Platform-level kill switch, not a business status |
-| created_at | TIMESTAMPTZ | Y | N | now() | | |
-| updated_at | TIMESTAMPTZ | Y | N | now() | | |
-| deleted_at | TIMESTAMPTZ | N | Y | NULL | | Soft delete only |
-
-**Keys:** PK `id`. **Constraints:** `pincode` CHECK regex `^[0-9]{6}$`; `structure_config` CHECK `jsonb_typeof(structure_config) = 'object'`.
-**Audit columns:** created_at/updated_at/deleted_at — no `created_by` (society is the root, created by the founding admin captured via the first `society_members` row, not a self-reference).
-
-## 4.2 `users`
-**Purpose:** One global identity per human, independent of society membership.
-
-| Column | Type | Req | Null | Default | Example | Business meaning |
-|---|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | | |
-| phone | VARCHAR(15) | Y | N | — | "+919876543210" | Primary login identifier (India-first) |
-| email | VARCHAR(255) | N | Y | NULL | "aum@example.com" | Optional, used for receipts |
-| password_hash | VARCHAR(255) | Y* | N | — | bcrypt hash | *Required unless OTP-only auth is chosen (flag: confirm auth method) |
-| full_name | VARCHAR(150) | Y | N | — | "Aum Patel" | |
-| preferred_language | ENUM(`en`,`hi`,`gu`) | Y | N | `en` | | Overrides society default per-user |
-| avatar_url | VARCHAR(500) | N | Y | NULL | | |
-| phone_verified_at | TIMESTAMPTZ | N | Y | NULL | | OTP verification gate |
-| is_active | BOOLEAN | Y | N | true | | Global account kill switch (distinct from per-society status) |
-| created_at | TIMESTAMPTZ | Y | N | now() | | |
-| updated_at | TIMESTAMPTZ | Y | N | now() | | |
-| deleted_at | TIMESTAMPTZ | N | Y | NULL | | DPDP right-to-erasure target |
-
-**Keys:** PK `id`; Unique `phone`; Unique `email` (partial index `WHERE email IS NOT NULL`).
-**Validation:** phone E.164 regex; email RFC-5322-lite regex; password min 8 chars/1 number/1 special (enforced at API, not DB, but documented here since it's a business rule).
-
-## 4.3 `society_members`
-**Purpose:** The membership + role + status of one user in one society. This is the row auth payloads are built from.
-
-| Column | Type | Req | Null | Default | Example | Business meaning |
-|---|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | | |
-| society_id | UUID (FK) | Y | N | — | | Tenant scope |
-| user_id | UUID (FK) | Y | N | — | | |
-| role | ENUM(`admin`,`resident`,`guard`) | Y | N | — | `resident` | Drives dashboard + permissions |
-| unit_identifier | VARCHAR(50) | Y (resident) | Y | NULL | "A-402" | Which flat; NULL for admin/guard |
-| status | ENUM(`pending`,`approved`,`rejected`,`removed`) | Y | N | `pending` | | Join-request lifecycle |
-| requested_at | TIMESTAMPTZ | Y | N | now() | | |
-| decided_at | TIMESTAMPTZ | N | Y | NULL | | When admin approved/rejected |
-| decided_by | UUID (FK → society_members.id) | N | Y | NULL | | Which admin decided |
-| is_primary_contact | BOOLEAN | Y | N | false | | For units with >1 resident row (see §1.6) |
-| created_at / updated_at | TIMESTAMPTZ | Y | N | now() | | |
-
-**Keys:** PK `id`. FK `society_id → societies.id` (CASCADE on society soft-delete = block, not cascade — see §7). FK `user_id → users.id`. FK `decided_by → society_members.id` (self-referencing, nullable).
-**Constraints:** Composite UNIQUE (`society_id`, `user_id`, `unit_identifier`) — prevents a duplicate pending request for the same unit, while still allowing one user to hold rows in multiple societies or multiple units in the same society (per the open question in §1.5). CHECK: `role = 'resident' OR unit_identifier IS NULL`.
-
-## 4.4 `invites`
-**Purpose:** Admin-initiated invite (as opposed to a self-service join request captured directly as a `pending` `society_members` row).
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| invited_by | UUID (FK → society_members.id) | Y | N | — | admin's membership row |
-| phone | VARCHAR(15) | Y | N | — | invitee's number |
-| role | ENUM(`resident`,`guard`) | Y | N | `resident` | |
-| unit_identifier | VARCHAR(50) | N | Y | NULL | |
-| token | VARCHAR(100) | Y | N | random | one-time acceptance token |
-| status | ENUM(`sent`,`accepted`,`expired`,`revoked`) | Y | N | `sent` | |
-| expires_at | TIMESTAMPTZ | Y | N | now()+7d | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; Unique `token`. FK `society_id`, `invited_by`.
-
-## 4.5 `family_members`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_member_id | UUID (FK) | Y | N | — | the resident row this family belongs to |
-| full_name | VARCHAR(150) | Y | N | — | |
-| relation | ENUM(`spouse`,`child`,`parent`,`sibling`,`other`) | Y | N | — | |
-| age | SMALLINT | N | Y | NULL | validation: 0–120 |
-| phone | VARCHAR(15) | N | Y | NULL | |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | Y/Y/N | N/N/Y | now()/now()/NULL | |
-
-**Keys:** PK `id`; FK `society_member_id → society_members.id` CASCADE on delete (family record has no meaning without the resident).
-
-## 4.6 `vehicles`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_member_id | UUID (FK) | Y | N | — | |
-| plate_number | VARCHAR(15) | Y | N | — | "GJ01AB1234" |
-| vehicle_type | ENUM(`car`,`bike`,`scooter`,`other`) | Y | N | — | |
-| model_name | VARCHAR(100) | N | Y | NULL | |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_member_id` CASCADE; Composite UNIQUE (`society_id` via join, `plate_number`) enforced at service layer (plate format varies, no clean DB-level cross-table unique without a denormalized `society_id` copy — flagged: consider adding a denormalized `society_id` column here purely to support this uniqueness + guard-lookup index).
-
-## 4.7 `attachments`
-**Purpose:** Single reusable file-reference table (see §1.4) instead of duplicating file columns on ledger/notices/complaints/chat.
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | tenant scope even though owner entity also has it — denormalized for direct query/index |
-| owner_type | ENUM(`ledger_entry`,`notice`,`complaint`,`chat_message`,`invoice`) | Y | N | — | polymorphic discriminator |
-| owner_id | UUID | Y | N | — | no DB-level FK possible (polymorphic) — enforced at service layer |
-| file_url | VARCHAR(500) | Y | N | — | S3/R2 object URL |
-| file_type | VARCHAR(50) | Y | N | — | "application/pdf" |
-| uploaded_by | UUID (FK → society_members.id) | Y | N | — | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`. **Note:** polymorphic `owner_id` sacrifices referential integrity for reuse — a known, accepted trade-off (see §7 for the mitigation: a service-layer check + a periodic orphan-sweep job).
-
-## 4.8 `financial_ledger_entries`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| type | ENUM(`income`,`expense`) | Y | N | — | |
-| category | VARCHAR(100) | Y | N | — | "Maintenance", "Electricity", "Repairs" |
-| amount | NUMERIC(12,2) | Y | N | — | CHECK `amount > 0` |
-| description | TEXT | Y | N | — | |
-| entry_date | DATE | Y | N | today | when the transaction occurred (not row create time) |
-| created_by | UUID (FK → society_members.id) | Y | N | — | admin who logged it |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_id`, `created_by`.
-
-## 4.9 `invoices`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| society_member_id | UUID (FK) | Y | N | — | the resident/unit billed |
-| billing_period | VARCHAR(7) | Y | N | — | "2026-07" (YYYY-MM) |
-| total_amount | NUMERIC(12,2) | Y | N | — | CHECK `> 0` |
-| due_date | DATE | Y | N | — | |
-| status | ENUM(`draft`,`issued`,`paid`,`overdue`,`cancelled`) | Y | N | `draft` | |
-| generated_by | UUID (FK → society_members.id) | Y | N | — | admin |
-| created_at / updated_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_id`, `society_member_id`, `generated_by`. UNIQUE (`society_member_id`, `billing_period`) — one maintenance invoice per unit per month (business rule; ad-hoc invoices use a NULL-safe variant — flagged as an assumption to confirm, since PRD allows "specific user" invoices which may not map 1:1 to a monthly cycle).
-
-## 4.10 `invoice_line_items`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| invoice_id | UUID (FK) | Y | N | — | |
-| label | VARCHAR(150) | Y | N | — | "Maintenance", "Sinking Fund", "Late Fee" |
-| amount | NUMERIC(12,2) | Y | N | — | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; FK `invoice_id` CASCADE. Business rule (enforced in service layer + trigger): `SUM(line_items.amount) = invoice.total_amount`.
-
-## 4.11 `payments`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| invoice_id | UUID (FK) | Y | N | — | |
-| razorpay_order_id | VARCHAR(100) | Y | N | — | |
-| razorpay_payment_id | VARCHAR(100) | N | Y | NULL | filled on success |
-| razorpay_signature | VARCHAR(255) | N | Y | NULL | for webhook verification |
-| amount | NUMERIC(12,2) | Y | N | — | |
-| status | ENUM(`created`,`success`,`failed`,`refunded`) | Y | N | `created` | |
-| idempotency_key | VARCHAR(100) | Y | N | — | prevents duplicate webhook processing (RULES §7) |
-| paid_at | TIMESTAMPTZ | N | Y | NULL | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; FK `invoice_id`. UNIQUE `razorpay_order_id`; UNIQUE `idempotency_key`. **Never updated/deleted** — financial record; corrections happen via a new offsetting row, not a mutation.
-
-## 4.12 `complaints`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| raised_by | UUID (FK → society_members.id) | Y | N | — | |
-| category | VARCHAR(100) | Y | N | — | "Plumbing", "Noise", "Parking" |
-| description | TEXT | Y | N | — | |
-| status | ENUM(`open`,`in_progress`,`resolved`,`closed`) | Y | N | `open` | |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_id`, `raised_by`.
-
-## 4.13 `complaint_status_history`
-| Column | Type | Req | Null | Default |
-|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() |
-| complaint_id | UUID (FK) | Y | N | — |
-| changed_by | UUID (FK → society_members.id) | Y | N | — |
-| old_status | ENUM (same as complaints.status) | N | Y | NULL |
-| new_status | ENUM (same as complaints.status) | Y | N | — |
-| note | TEXT | N | Y | NULL |
-| created_at | TIMESTAMPTZ | Y | N | now() |
-
-**Keys:** PK `id`; FK `complaint_id` CASCADE, `changed_by`. Insert-only, immutable.
-
-## 4.14 `notices`
-**Purpose:** Covers both plain notices and polls via a `kind` discriminator (design decision — flagged: a poll and a notice share 90% of their fields, so one table avoids duplicating title/description/attachments/view-tracking logic; confirm this modeling choice before build).
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| created_by | UUID (FK → society_members.id) | Y | N | — | |
-| kind | ENUM(`notice`,`poll`) | Y | N | `notice` | |
-| title | VARCHAR(200) | Y | N | — | |
-| description | TEXT | Y | N | — | |
-| poll_closes_at | TIMESTAMPTZ | Y (poll) | Y | NULL | required if kind=poll |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_id`, `created_by`. CHECK: `kind = 'poll' OR poll_closes_at IS NULL`.
-
-## 4.15 `poll_options`
-| Column | Type | Req | Null | Default |
-|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() |
-| notice_id | UUID (FK) | Y | N | — |
-| label | VARCHAR(150) | Y | N | — |
-| display_order | SMALLINT | Y | N | 0 |
-
-**Keys:** PK `id`; FK `notice_id` CASCADE. To address the "poll with zero options" edge case (§1.6): a service-layer transaction creates the notice row and ≥2 option rows atomically; a DB `CHECK` alone can't enforce "at least 2 child rows," so this is called out as an application-level constraint, not a schema one.
-
-## 4.16 `poll_votes`
-| Column | Type | Req | Null | Default |
-|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() |
-| poll_option_id | UUID (FK) | Y | N | — |
-| society_member_id | UUID (FK) | Y | N | — |
-| created_at | TIMESTAMPTZ | Y | N | now() |
-
-**Keys:** PK `id`; FK `poll_option_id` CASCADE, `society_member_id`. Composite UNIQUE across (`notice_id` via join, `society_member_id`) — one vote per resident per poll; since `notice_id` isn't directly on this table, enforce via a denormalized `notice_id` column + composite unique, OR a partial unique index computed through a join — flagged: recommend adding a denormalized `notice_id` here for a clean constraint.
-
-## 4.17 `notice_views`
-| Column | Type | Req | Null | Default |
-|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() |
-| notice_id | UUID (FK) | Y | N | — |
-| society_member_id | UUID (FK) | Y | N | — |
-| viewed_at | TIMESTAMPTZ | Y | N | now() |
-
-**Keys:** PK `id`; Composite UNIQUE (`notice_id`, `society_member_id`) — a view is recorded once per resident (first view timestamp kept, not every re-open).
-
-## 4.18 `chat_channels`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| channel_type | ENUM(`community`,`admin_broadcast`) | Y | N | — | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; Composite UNIQUE (`society_id`, `channel_type`) — exactly one of each channel per society, auto-created when the society is created.
-
-## 4.19 `chat_messages`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| channel_id | UUID (FK) | Y | N | — | |
-| sender_id | UUID (FK → society_members.id) | Y | N | — | |
-| content | TEXT | Y | N | — | |
-| created_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `channel_id` CASCADE, `sender_id`. Business constraint (service-layer, not DB): if `channel_type = admin_broadcast`, `sender_id`'s role must be `admin`.
-
-## 4.20 `guests`
-**Purpose:** Resident-pre-registered visitor with a single-use, time-boxed QR (RULES §6 — must never be static/reusable).
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| registered_by | UUID (FK → society_members.id) | Y | N | — | resident |
-| guest_name | VARCHAR(150) | Y | N | — | |
-| guest_phone | VARCHAR(15) | N | Y | NULL | |
-| purpose | VARCHAR(200) | N | Y | NULL | |
-| qr_token | VARCHAR(255) | Y | N | random signed token | RULES §6: signed, not raw guest data |
-| valid_from | TIMESTAMPTZ | Y | N | — | |
-| valid_until | TIMESTAMPTZ | Y | N | — | |
-| used_at | TIMESTAMPTZ | N | Y | NULL | set on first successful scan — makes the token single-use |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; Unique `qr_token`; FK `society_id`, `registered_by`. CHECK `valid_until > valid_from`.
-
-## 4.21 `guest_approval_requests`
-**Purpose:** Guard-initiated real-time ask ("guest wants to go to Flat 402, allow?").
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| raised_by | UUID (FK → society_members.id) | Y | N | — | guard |
-| target_society_member_id | UUID (FK) | Y | N | — | resident being asked |
-| guest_name | VARCHAR(150) | Y | N | — | |
-| guest_phone | VARCHAR(15) | N | Y | NULL | |
-| status | ENUM(`pending`,`accepted`,`rejected`,`timed_out`) | Y | N | `pending` | |
-| version | INTEGER | Y | N | 1 | optimistic concurrency — see §1.6 simultaneous-decision edge case |
-| decided_at | TIMESTAMPTZ | N | Y | NULL | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; FK `society_id`, `raised_by`, `target_society_member_id`.
-
-## 4.22 `gate_activity_logs`
-**Purpose:** The immutable entry/exit event record ("activity page" in PRD) — distinct from the `guests` registration and the `guest_approval_requests` decision; this is what actually happened at the gate.
-
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| guest_id | UUID (FK, nullable) | N | Y | NULL | set if entry came via QR scan |
-| approval_request_id | UUID (FK, nullable) | N | Y | NULL | set if entry came via guard-initiated flow |
-| logged_by | UUID (FK → society_members.id) | Y | N | — | guard on duty |
-| direction | ENUM(`entry`,`exit`) | Y | N | — | |
-| occurred_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; FK `society_id`, `guest_id`, `approval_request_id`, `logged_by`. CHECK: exactly one of `guest_id` / `approval_request_id` is non-null (an entry originates from one flow or the other, never neither, never both).
-
-## 4.23 `sos_alerts`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK) | Y | N | — | |
-| raised_by | UUID (FK → society_members.id) | Y | N | — | resident or guard |
-| status | ENUM(`active`,`acknowledged`,`resolved`) | Y | N | `active` | |
-| resolved_by | UUID (FK, nullable) | N | Y | NULL | |
-| resolved_at | TIMESTAMPTZ | N | Y | NULL | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`; FK `society_id`, `raised_by`, `resolved_by`. Never deleted (safety audit record).
-
-## 4.24 `emergency_contacts`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK, nullable) | N | Y | NULL | NULL = platform-wide default (e.g., national helplines) |
-| service_type | ENUM(`police`,`fire`,`ambulance`,`hospital`,`other`) | Y | N | — | |
-| name | VARCHAR(150) | Y | N | — | |
-| phone | VARCHAR(15) | Y | N | — | |
-| created_at / updated_at / deleted_at | TIMESTAMPTZ | | | | |
-
-**Keys:** PK `id`; FK `society_id` nullable.
-
-## 4.25 `notifications`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_member_id | UUID (FK) | Y | N | — | recipient |
-| type | ENUM(`finance`,`complaint`,`notice`,`poll`,`guest`,`sos`,`chat`,`system`) | Y | N | — | drives deep-link target |
-| title | VARCHAR(200) | Y | N | — | |
-| body | TEXT | N | Y | NULL | |
-| deep_link | VARCHAR(255) | N | Y | NULL | in-app route |
-| read_at | TIMESTAMPTZ | N | Y | NULL | |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-| deleted_at | TIMESTAMPTZ | N | Y | NULL | |
-
-**Keys:** PK `id`; FK `society_member_id`.
-
-## 4.26 `audit_logs`
-| Column | Type | Req | Null | Default | Example |
-|---|---|---|---|---|---|
-| id | UUID | Y | N | gen_random_uuid() | |
-| society_id | UUID (FK, nullable) | N | Y | NULL | NULL for platform-level actions |
-| actor_id | UUID (FK → society_members.id, nullable) | N | Y | NULL | NULL for system-triggered actions |
-| action | VARCHAR(100) | Y | N | — | "invoice.created", "member.approved" |
-| entity_type | VARCHAR(50) | Y | N | — | |
-| entity_id | UUID | Y | N | — | |
-| metadata | JSONB | N | Y | NULL | before/after diff, IP, etc. |
-| created_at | TIMESTAMPTZ | Y | N | now() | |
-
-**Keys:** PK `id`. Insert-only, never updated/deleted, no delete policy at all.
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| phone | Text | Required | E.164-style format; unique |
+| email | Text | Optional | RFC-5322-lite format; unique when present |
+| password_hash | Text | Required (pending confirmation) | Min 8 characters, 1 number, 1 special character; hashed (bcrypt/argon2), never selected in general queries. Flagged as "required-with-an-asterisk" pending confirmation of the final auth mechanism (JWT vs. session, password vs. OTP) |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
 
 ---
 
-# 5. Relationships
+### Society Members
 
-| Relationship | Cardinality | Optional/Mandatory | Delete behavior | Update behavior | Why |
-|---|---|---|---|---|---|
-| societies → society_members | 1:N | Mandatory (member needs a society) | RESTRICT (can't delete a society with active members) | CASCADE society_id changes never happen (immutable) | Tenant scoping |
-| users → society_members | 1:N | Mandatory | RESTRICT while `status=approved`; CASCADE soft-delete otherwise | — | One identity, many memberships |
-| society_members → family_members | 1:N | Optional | CASCADE | — | Family has no meaning without the resident |
-| society_members → vehicles | 1:N | Optional | CASCADE | — | Same reasoning |
-| society_members → invoices | 1:N | Mandatory | RESTRICT (soft only) | — | Financial history must survive membership removal |
-| invoices → invoice_line_items | 1:N | Mandatory (an invoice needs ≥1 line) | CASCADE | — | Weak entity — a line item has no existence outside its invoice |
-| invoices → payments | 1:N (practically 1:1, but retries can create >1 `created` rows) | Optional until paid | RESTRICT | — | Never delete money records |
-| complaints → complaint_status_history | 1:N | Mandatory (at least the creation row) | CASCADE | — | History is meaningless without the parent, but is itself immutable |
-| notices → poll_options | 1:N | Mandatory if `kind=poll` | CASCADE | — | Weak entity |
-| poll_options → poll_votes | 1:N | Optional | CASCADE | — | |
-| society_members ↔ poll_options (via poll_votes) | Many-to-Many | Optional | — | — | `poll_votes` is the junction table |
-| notices → notice_views | 1:N | Optional | CASCADE | — | |
-| chat_channels → chat_messages | 1:N | Optional | CASCADE (or archive — see §11) | — | |
-| society_members → guests | 1:N | Optional | RESTRICT (soft) — visitor history retained per retention policy | — | |
-| guests → gate_activity_logs | 1:1 (per scan) | Optional | RESTRICT | — | one registered guest can still generate exactly one logged entry via QR |
-| guest_approval_requests → gate_activity_logs | 1:1 | Optional | RESTRICT | — | |
-| society_members → sos_alerts | 1:N | Optional | RESTRICT | — | Safety audit trail |
-| society_members (recursive, via `decided_by`) | Self-referencing 1:N | Optional | SET NULL | — | An admin's own membership row can reference another admin's row |
-| attachments → (ledger/notice/complaint/chat/invoice) | Polymorphic 1:N | Optional | Service-layer cascade (no DB FK) | — | Reuse over strict referential integrity, see §4.7 |
+**Purpose:** Links a user to a society with a role, unit, and approval status; the central authorization record for every dashboard.
 
-**Weak entities:** `invoice_line_items`, `poll_options`, `complaint_status_history`, `gate_activity_logs` — none have identity or purpose outside their parent.
-**Recursive relation:** `society_members.decided_by → society_members.id`.
-**Junction tables:** `poll_votes` (society_members ↔ poll_options), `society_members` itself is arguably the junction between `users` and `societies` enriched with `role`/`status`.
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| user_id | UUID | Required | Foreign key to Users |
+| role | Enum | Required | admin / resident / guard |
+| unit_identifier | Text | Conditional | Required only when `role = 'resident'` (CHECK: `role = 'resident' OR unit_identifier IS NULL`) |
+| status | Enum | Required | pending / approved / rejected |
+| decided_at | Timestamp | Optional | When the request was approved/rejected |
+| decided_by | UUID | Optional | Self-referencing foreign key to Society Members.id (the approving Admin); SET NULL on delete |
+
+**Note:** Whether the resident sub-role (Owner-Resident / Non-Resident Owner / Tenant-Resident) is a distinct column/enum on this table, or derived some other way, is **not specified in the provided project documents** (TRD.md Section 18, item 19).
 
 ---
 
-# 6. ER Diagram
+### Invites
+
+**Purpose:** Admin-issued invitations for new residents or guards.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| invited_by | UUID | Required | Foreign key (the inviting Admin) |
+| role | Enum | Required | resident / guard |
+| token | Text | Required | Unique, one-time acceptance token |
+| expires_at | Timestamp | Required | Expiry of the invite token |
+| status | Enum | Required | sent / revoked |
+
+---
+
+### Financial Ledger Entries
+
+**Purpose:** Income/expense entries maintained by the Admin's Financial & Accounting Ledger.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| type | Enum | Required | income / expense |
+| category | Text | Required | Ledger entry category |
+| amount | Numeric | Required | Must be greater than 0 |
+| description | Text | Required | Notified to residents verbatim on creation |
+| entry_date | Date | Required | Date of the entry |
+| deleted_at | Timestamp | Optional | Soft-delete marker (only delete mechanism for this table) |
+
+---
+
+### Attachments
+
+**Purpose:** Polymorphic file references for receipts, ledger entries, and notice/poll documents, so file columns are not duplicated per entity.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| owner_type | Text | Required | e.g., ledger_entry, notice — identifies the owning entity type |
+| owner_id | UUID | Required | Identifies the owning row; no DB-level foreign key (service-layer integrity check + periodic orphan-sweep job) |
+
+**Note:** File name, size, MIME type, and storage-path columns are **not specified in the provided project documents**; only the storage location rule (S3-compatible bucket, never local disk in production) is documented.
+
+---
+
+### Complaints
+
+**Purpose:** Resident-raised complaints/tickets tracked through the Admin's Kanban-style feed.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| status | Enum | Required | New / In-Progress / Resolved |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+**Note:** The originating resident is linked to a complaint per the flow described in PRD.md Section 4-Resident.VI, but the exact foreign key column name for "raised by" is **not specified in the provided project documents** beyond the general convention of linking to Society Members.
+
+---
+
+### Complaint Status History
+
+**Purpose:** Immutable, append-only audit trail of every status change on a complaint.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| complaint_id | UUID | Required | Foreign key to Complaints; CASCADE on delete |
+| status | Enum | Required | New / In-Progress / Resolved |
+| created_at | Timestamp | Required | When the status change occurred; insert-only, never updated |
+
+---
+
+### Notices
+
+**Purpose:** Digital circulars and polls created by the Admin.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| kind | Enum | Required | notice / poll (CHECK: `kind = 'poll' OR poll_closes_at IS NULL`) |
+| title | Text | Required | Notice/poll title |
+| description | Text | Required | Notice/poll body |
+| poll_closes_at | Timestamp | Conditional | Required if `kind = 'poll'`; must be in the future at creation time |
+| created_at | Timestamp | Required | Used for feed ordering |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+---
+
+### Poll Options
+
+**Purpose:** Selectable options for a poll-type notice.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| notice_id | UUID | Required | Foreign key to Notices; CASCADE on delete |
+
+**Business Rule:** A poll must have at least 2 options, created atomically with the notice in one transaction, since a database CHECK cannot enforce a minimum child-row count.
+
+---
+
+### Poll Votes
+
+**Purpose:** Records a resident's vote on a poll option. Never deleted (immutable).
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| poll_option_id | UUID | Required | Foreign key to Poll Options |
+| society_member_id | UUID | Required | Foreign key to Society Members |
+
+**Note:** One vote per resident per poll is a business rule that is **not cleanly enforceable at the database level today** — this table lacks a denormalized `notice_id` column, so uniqueness would need a join-based check or a recommended-but-not-yet-applied schema change; it is enforced at the service layer until that change is confirmed.
+
+---
+
+### Notice Views
+
+**Purpose:** Tracks the first time each resident views a notice (engagement analytics). Never deleted.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| notice_id | UUID | Required | Foreign key to Notices; CASCADE on delete |
+| society_member_id | UUID | Required | Foreign key to Society Members |
+
+**Constraint:** Composite UNIQUE (`notice_id`, `society_member_id`) — only the first view is recorded.
+
+---
+
+### Chat Channels
+
+**Purpose:** The two communication channels per society — Society Square (community) and Official Broadcast.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| channel_type | Enum | Required | community / admin_broadcast |
+
+**Constraint:** Composite UNIQUE (`society_id`, `channel_type`) — exactly one channel of each type per society.
+
+---
+
+### Chat Messages
+
+**Purpose:** Messages posted in a chat channel.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| channel_id | UUID | Required | Foreign key to Chat Channels; CASCADE on delete |
+| sender_id | UUID | Required | Foreign key to Society Members |
+| created_at | Timestamp | Required | Used for chat pagination |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+**Business Rule (service-layer):** If `channel_type = admin_broadcast`, the sender's role must be admin.
+
+---
+
+### Gate Activity Logs
+
+**Purpose:** Chronological record of every gate event (guest entries/exits, cab arrivals, delivery/service staff, Move-In/Move-Out scans). Never deleted at the row level, but subject to a documented 90-day retention/deletion policy.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| guest_id | UUID | Conditional | Foreign key to Guests; exactly one of `guest_id` / `approval_request_id` must be non-null |
+| approval_request_id | UUID | Conditional | Foreign key to Guest Approval Requests; exactly one of the two must be non-null |
+| occurred_at | Timestamp | Required | Used for activity-feed pagination and retention calculation |
+
+**Business Rules:** Guard access is limited to the assigned gate and the current operational window only; Admin and Landlord may view broader activity reports. Logs are retained for 90 days and deleted afterward; all searches, exports, and access to logs are audited.
+
+---
+
+### Invoices
+
+**Purpose:** Maintenance/utility bills generated for a society, wing, or individual flat.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| society_member_id | UUID | Required | Foreign key to Society Members |
+| billing_period | Text/Date | Required | The maintenance cycle the invoice covers |
+| total_amount | Numeric | Required | Must be greater than 0 |
+| status | Enum | Required | Pending / Paid / Corrected (per the payment-correction transition set) |
+
+**Constraint:** Composite UNIQUE (`society_member_id`, `billing_period`) — enforces one maintenance invoice per unit per month. Flagged as **potentially conflicting** with ad-hoc "specific user" invoicing described in PRD.md Section 4A.VII — unresolved in the source documents.
+
+**Delete rule:** Not specified in the provided project documents (this table is not listed under either the soft-delete or the no-delete category).
+
+---
+
+### Invoice Line Items
+
+**Purpose:** The split/breakdown of an invoice (e.g., utility bills to Tenants, repair funds to Landlords).
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| invoice_id | UUID | Required | Foreign key to Invoices; CASCADE on delete |
+| amount | Numeric | Required | Line-item amount |
+
+**Business Rule:** The sum of an invoice's line items must equal `invoices.total_amount` (service-layer/trigger, not a plain CHECK).
+
+---
+
+### SOS Alerts
+
+**Purpose:** Emergency/panic alerts triggered by a resident or a guard broadcast. Never deleted (safety audit record).
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| status | Enum | Required | active / resolved |
+| resolved_by | UUID | Optional | Foreign key (Admin/Guard who resolved it) |
+| resolved_at | Timestamp | Optional | When resolved/acknowledged |
+
+**Note:** Whether the Guard's "Two-Way SOS" campus-wide/block-specific broadcast reuses this table (e.g., with a `source`/`scope` column) or requires a separate table is **not specified in the provided project documents**.
+
+---
+
+### Payments
+
+**Purpose:** Razorpay payment records for invoices, including the correction/audit trail. Never deleted (immutable, audit).
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| invoice_id | UUID | Required | Foreign key to Invoices |
+| razorpay_order_id | Text | Required | Unique — webhook dedup |
+| razorpay_payment_id | Text | Optional | Razorpay payment reference; never logged verbatim |
+| razorpay_signature | Text | Optional | Webhook signature verification value; never logged verbatim |
+| idempotency_key | Text | Required | Unique — webhook dedup |
+| status | Enum | Required | Only these transitions are allowed: Pending → Paid, Paid → Corrected, Corrected → Paid |
+| paid_at | Timestamp | Optional | When the payment completed |
+
+**Business Rule:** Original transaction data is immutable — corrections never modify or delete the original entry; every correction instead creates a new row in Audit Logs, and syncs the receipt/dues/completed-dues state.
+
+---
+
+### Audit Logs
+
+**Purpose:** Immutable audit record for payment corrections and other tracked actions (e.g., admin reads of DPDP-sensitive data, NOC Vault access). Never deleted.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies |
+| action | Text | Required | e.g., "payment.corrected" |
+| actor | UUID | Required | The user/society member who performed the action |
+| entity_type | Text | Required | The type of entity affected |
+| entity_id | UUID | Required | The affected entity's id |
+| metadata | JSON/JSONB | Optional | Diff/details of the change (e.g., correction reason) |
+| created_at | Timestamp | Required | Used for compliance lookups |
+
+---
+
+### Family Members
+
+**Purpose:** Household directory — family members and live-in domestic help registered by a resident.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_member_id | UUID | Required | Foreign key to Society Members; CASCADE on delete |
+| full_name | Text | Required | Family member's name |
+| relation | Text | Required | Relationship to the resident |
+| age | Integer | Required | Must be between 0 and 120 |
+| phone | Text | Optional | Contact number |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+---
+
+### Vehicles
+
+**Purpose:** Registered resident vehicles for parking sticker verification and guard reference.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_member_id | UUID | Required | Foreign key to Society Members; CASCADE on delete |
+| plate_number | Text | Required | Used for guard's plate lookup at the gate |
+| vehicle_type | Text | Optional | Type of vehicle |
+| model | Text | Optional | Vehicle model |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+**Note:** A denormalized `society_id` column on this table is described as "recommended but not yet applied" — without it, cross-society plate-number uniqueness is enforced only at the service layer.
+
+---
+
+### Guest Approval Requests
+
+**Purpose:** A guard-initiated guest arrival awaiting the target resident's real-time accept/reject decision.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Required | Foreign key to Societies — required per the general tenant-scoping rule applied to every business table |
+| guest_name | Text | Required | Name of the arriving guest |
+| destination_flat | Text | Required | Target flat/unit |
+| requesting_guard_id | UUID | Required | Foreign key to Society Members (the logging guard) |
+| status | Enum | Required | pending / approved / rejected |
+| version | Integer | Required | Optimistic concurrency column — resolves two devices deciding simultaneously; one authoritative status wins, not last-write-wins |
+| decided_at | Timestamp | Optional | When the resident responded |
+
+**Business Rules:** Only the role-verified target resident can respond (blocked for guards and guests). Decision is atomic and locked after submission ("One Decision Rule"). Duplicate requests from the same guard within 5 minutes return the cached result rather than opening a new decision.
+
+---
+
+### Guests
+
+**Purpose:** Resident pre-registered guests with a time-boxed, single-use QR code.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_member_id | UUID | Required | Foreign key to Society Members (the pre-registering resident) |
+| qr_token | Text | Required | Unique, signed/short-lived token — never raw guest data |
+| valid_from | Timestamp | Required | Start of the valid entry window |
+| valid_until | Timestamp | Required | End of the valid entry window; must be greater than `valid_from` |
+| used_at | Timestamp | Optional | Set on first successful scan, making the token single-use |
+
+---
+
+### Notifications
+
+**Purpose:** Cross-cutting Notification Hub entries for Admin, Resident, and Guard.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_member_id | UUID | Required | Foreign key to Society Members (the recipient) |
+| type | Enum | Required | finance / notice / poll / guest / sos / chat |
+| read_at | Timestamp | Optional | When the recipient marked it read |
+| created_at | Timestamp | Required | Used for "unread-first, newest-first" ordering |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+---
+
+### Emergency Contacts
+
+**Purpose:** Local emergency service directory (hospitals, police, fire, pharmacies) — society-specific and/or platform-wide defaults.
+
+| Column | Data Type | Required/Optional | Description |
+|---|---|---|---|
+| id | UUID | Required | Primary key, server-generated |
+| society_id | UUID | Optional | Nullable — allows platform-wide default contacts alongside per-society ones |
+| deleted_at | Timestamp | Optional | Soft-delete marker |
+
+**Note:** Specific contact fields (name, phone number, category such as hospital/police/fire/pharmacy) are described in PRD.md Section 4A.VIII but their exact column names are **not specified in the provided project documents**.
+
+---
+
+### Modules Without a Specified Schema
+
+The revised PRD.md introduced three modules for which **no Database Design update was supplied** in any source document. Per the strict "do not invent tables" rule, no table or column structure is proposed for these; they are named here only so their absence is explicit and traceable:
+
+| Module | PRD Reference | Schema Status |
+|---|---|---|
+| Tenancy Governance (Tenant Governance Dashboard, Digital Rental Onboarding, Remote Property Tax & NOC Vault) | PRD.md Section 4-Resident Landlord X/XI, Section 4-Resident Tenant XII | Not specified in the provided project documents |
+| Move-In / Move-Out (NOC Management, Gate Pass request/scan) | PRD.md Section 4A.X, Section 4-Resident Tenant XIII, Section 4-Guard.V | Not specified in the provided project documents |
+| Amenity Rental Manager (amenities, bookings) | PRD.md Section 4A.XI | Not specified in the provided project documents |
+
+**Out of scope (named only, zero feature/field detail given):** Vendor directory and Staff attendance (Rules.md Section 11, "Known Gaps to Track").
+
+---
+
+## 3. Relationships (ER Mapping)
+
+```
+Societies
+    ↓
+Society Members  ← Users
+    ↓
+    ├── Invites
+    ├── Family Members
+    ├── Vehicles
+    ├── Guests
+    ├── Guest Approval Requests
+    ├── Complaints → Complaint Status History
+    ├── Financial Ledger Entries → Attachments
+    ├── Notices → Poll Options → Poll Votes
+    │         └→ Notice Views
+    │         └→ Attachments
+    ├── Chat Channels → Chat Messages
+    ├── Invoices → Invoice Line Items
+    │        └→ Payments → Audit Logs
+    ├── Gate Activity Logs ← Guests / Guest Approval Requests
+    ├── SOS Alerts
+    └── Notifications
+
+Emergency Contacts — optionally linked to Societies (nullable society_id
+for platform-wide defaults); otherwise a standalone reference table.
+```
+
+**In simple English:**
+- A **Society** is the top-level tenant. Everything else belongs to a society, directly or through a Society Member.
+- A **User** becomes a **Society Member** once they select a role and are approved (or, for Admin, once they create the society).
+- A **Society Member** (resident) owns **Family Members**, **Vehicles**, **Guests** (pre-registered QR entries), and can raise **Complaints** and be the recipient of **Notifications**.
+- A **Complaint** has many **Complaint Status History** entries (its audit trail).
+- A **Financial Ledger Entry** can have **Attachments** (receipts); the same **Attachments** table is reused by **Notices**.
+- A **Notice** can have many **Poll Options** (if it is a poll); each **Poll Option** can have many **Poll Votes**; a **Notice** also has many **Notice Views**.
+- A **Chat Channel** belongs to a Society and has many **Chat Messages**.
+- An **Invoice** belongs to a Society Member and has many **Invoice Line Items**; an Invoice is paid through one or more **Payments**; a **Payment** correction creates an **Audit Log** entry.
+- A **Gate Activity Log** entry is linked to either a **Guest** (pre-registered QR scan) or a **Guest Approval Request** (guard-initiated walk-in), never both.
+- **SOS Alerts** and **Notifications** are linked back to the Society and the Society Member respectively.
+
+---
+
+### 3.1 Entity-Relationship Diagram (Visual)
+
+*Added technical visualization of Section 3's relationship map above. This diagram does not introduce any table, column, or relationship beyond what is already documented in Section 2 and Section 3 — it only renders the same relationships in standard ER notation for readability.*
 
 ```mermaid
 erDiagram
-    SOCIETIES ||--o{ SOCIETY_MEMBERS : has
-    USERS ||--o{ SOCIETY_MEMBERS : holds
-    SOCIETY_MEMBERS ||--o{ INVITES : sends
-    SOCIETY_MEMBERS ||--o{ FAMILY_MEMBERS : has
-    SOCIETY_MEMBERS ||--o{ VEHICLES : owns
-    SOCIETY_MEMBERS ||--o{ FINANCIAL_LEDGER_ENTRIES : logs
-    SOCIETY_MEMBERS ||--o{ INVOICES : billed_to
-    INVOICES ||--o{ INVOICE_LINE_ITEMS : contains
-    INVOICES ||--o{ PAYMENTS : paid_via
-    SOCIETY_MEMBERS ||--o{ COMPLAINTS : raises
-    COMPLAINTS ||--o{ COMPLAINT_STATUS_HISTORY : tracks
-    SOCIETY_MEMBERS ||--o{ NOTICES : creates
-    NOTICES ||--o{ POLL_OPTIONS : offers
-    POLL_OPTIONS ||--o{ POLL_VOTES : receives
-    SOCIETY_MEMBERS ||--o{ POLL_VOTES : casts
-    NOTICES ||--o{ NOTICE_VIEWS : tracked_by
-    SOCIETIES ||--o{ CHAT_CHANNELS : has
-    CHAT_CHANNELS ||--o{ CHAT_MESSAGES : contains
-    SOCIETY_MEMBERS ||--o{ CHAT_MESSAGES : sends
-    SOCIETY_MEMBERS ||--o{ GUESTS : preregisters
-    GUESTS ||--o| GATE_ACTIVITY_LOGS : scanned_into
-    SOCIETY_MEMBERS ||--o{ GUEST_APPROVAL_REQUESTS : decides
-    GUEST_APPROVAL_REQUESTS ||--o| GATE_ACTIVITY_LOGS : logged_as
-    SOCIETY_MEMBERS ||--o{ SOS_ALERTS : triggers
-    SOCIETIES ||--o{ EMERGENCY_CONTACTS : maintains
-    SOCIETY_MEMBERS ||--o{ NOTIFICATIONS : receives
-    SOCIETIES ||--o{ AUDIT_LOGS : scopes
+    SOCIETIES ||--o{ SOCIETY_MEMBERS : "has"
+    USERS ||--o{ SOCIETY_MEMBERS : "becomes"
+    SOCIETY_MEMBERS ||--o{ SOCIETY_MEMBERS : "decided_by (self-ref, SET NULL)"
+    SOCIETIES ||--o{ INVITES : "issues"
 
-    SOCIETIES {
-        uuid id PK
-        varchar name
-        jsonb structure_config
-        enum default_language
-        enum status
-    }
-    USERS {
-        uuid id PK
-        varchar phone UK
-        varchar email UK
-        varchar full_name
-        enum preferred_language
-    }
-    SOCIETY_MEMBERS {
-        uuid id PK
-        uuid society_id FK
-        uuid user_id FK
-        enum role
-        varchar unit_identifier
-        enum status
-        uuid decided_by FK
-    }
-    INVITES {
-        uuid id PK
-        uuid society_id FK
-        uuid invited_by FK
-        varchar token UK
-        enum status
-    }
-    FAMILY_MEMBERS {
-        uuid id PK
-        uuid society_member_id FK
-        varchar full_name
-        enum relation
-    }
-    VEHICLES {
-        uuid id PK
-        uuid society_member_id FK
-        varchar plate_number
-        enum vehicle_type
-    }
-    FINANCIAL_LEDGER_ENTRIES {
-        uuid id PK
-        uuid society_id FK
-        enum type
-        numeric amount
-        uuid created_by FK
-    }
-    INVOICES {
-        uuid id PK
-        uuid society_id FK
-        uuid society_member_id FK
-        varchar billing_period
-        numeric total_amount
-        enum status
-    }
-    INVOICE_LINE_ITEMS {
-        uuid id PK
-        uuid invoice_id FK
-        varchar label
-        numeric amount
-    }
-    PAYMENTS {
-        uuid id PK
-        uuid invoice_id FK
-        varchar razorpay_order_id UK
-        enum status
-        varchar idempotency_key UK
-    }
-    COMPLAINTS {
-        uuid id PK
-        uuid society_id FK
-        uuid raised_by FK
-        enum status
-    }
-    COMPLAINT_STATUS_HISTORY {
-        uuid id PK
-        uuid complaint_id FK
-        uuid changed_by FK
-        enum new_status
-    }
-    NOTICES {
-        uuid id PK
-        uuid society_id FK
-        uuid created_by FK
-        enum kind
-        varchar title
-    }
-    POLL_OPTIONS {
-        uuid id PK
-        uuid notice_id FK
-        varchar label
-    }
-    POLL_VOTES {
-        uuid id PK
-        uuid poll_option_id FK
-        uuid society_member_id FK
-    }
-    NOTICE_VIEWS {
-        uuid id PK
-        uuid notice_id FK
-        uuid society_member_id FK
-    }
-    CHAT_CHANNELS {
-        uuid id PK
-        uuid society_id FK
-        enum channel_type
-    }
-    CHAT_MESSAGES {
-        uuid id PK
-        uuid channel_id FK
-        uuid sender_id FK
-        text content
-    }
-    GUESTS {
-        uuid id PK
-        uuid society_id FK
-        uuid registered_by FK
-        varchar qr_token UK
-        timestamptz valid_until
-    }
-    GUEST_APPROVAL_REQUESTS {
-        uuid id PK
-        uuid society_id FK
-        uuid raised_by FK
-        uuid target_society_member_id FK
-        enum status
-    }
-    GATE_ACTIVITY_LOGS {
-        uuid id PK
-        uuid society_id FK
-        uuid guest_id FK
-        uuid approval_request_id FK
-        enum direction
-    }
-    SOS_ALERTS {
-        uuid id PK
-        uuid society_id FK
-        uuid raised_by FK
-        enum status
-    }
-    EMERGENCY_CONTACTS {
-        uuid id PK
-        uuid society_id FK
-        enum service_type
-        varchar phone
-    }
-    NOTIFICATIONS {
-        uuid id PK
-        uuid society_member_id FK
-        enum type
-        timestamptz read_at
-    }
-    AUDIT_LOGS {
-        uuid id PK
-        uuid society_id FK
-        uuid actor_id FK
-        varchar action
-    }
-    ATTACHMENTS {
-        uuid id PK
-        uuid society_id FK
-        enum owner_type
-        uuid owner_id
-        varchar file_url
-    }
+    SOCIETIES ||--o{ FINANCIAL_LEDGER_ENTRIES : "has"
+    FINANCIAL_LEDGER_ENTRIES ||--o{ ATTACHMENTS : "owner_type = ledger_entry (no DB FK)"
+    NOTICES ||--o{ ATTACHMENTS : "owner_type = notice (no DB FK)"
+
+    SOCIETIES ||--o{ COMPLAINTS : "has"
+    COMPLAINTS ||--o{ COMPLAINT_STATUS_HISTORY : "has (CASCADE)"
+
+    SOCIETIES ||--o{ NOTICES : "has"
+    NOTICES ||--o{ POLL_OPTIONS : "has, if kind=poll (CASCADE)"
+    POLL_OPTIONS ||--o{ POLL_VOTES : "receives"
+    SOCIETY_MEMBERS ||--o{ POLL_VOTES : "casts"
+    NOTICES ||--o{ NOTICE_VIEWS : "tracked by (CASCADE)"
+    SOCIETY_MEMBERS ||--o{ NOTICE_VIEWS : "views"
+
+    SOCIETIES ||--o{ CHAT_CHANNELS : "has"
+    CHAT_CHANNELS ||--o{ CHAT_MESSAGES : "contains (CASCADE)"
+    SOCIETY_MEMBERS ||--o{ CHAT_MESSAGES : "sends"
+
+    SOCIETIES ||--o{ GATE_ACTIVITY_LOGS : "logs"
+    GUESTS ||--o{ GATE_ACTIVITY_LOGS : "scanned (nullable, XOR)"
+    GUEST_APPROVAL_REQUESTS ||--o{ GATE_ACTIVITY_LOGS : "walk-in logged (nullable, XOR)"
+
+    SOCIETIES ||--o{ INVOICES : "bills"
+    SOCIETY_MEMBERS ||--o{ INVOICES : "owes"
+    INVOICES ||--o{ INVOICE_LINE_ITEMS : "splits into (CASCADE)"
+    INVOICES ||--o{ PAYMENTS : "paid via"
+    SOCIETIES ||--o{ AUDIT_LOGS : "records"
+
+    SOCIETIES ||--o{ SOS_ALERTS : "has"
+
+    SOCIETY_MEMBERS ||--o{ FAMILY_MEMBERS : "registers (CASCADE)"
+    SOCIETY_MEMBERS ||--o{ VEHICLES : "registers (CASCADE)"
+
+    SOCIETIES ||--o{ GUEST_APPROVAL_REQUESTS : "receives"
+    SOCIETY_MEMBERS ||--o{ GUEST_APPROVAL_REQUESTS : "logs (requesting guard)"
+    SOCIETY_MEMBERS ||--o{ GUESTS : "pre-registers"
+
+    SOCIETY_MEMBERS ||--o{ NOTIFICATIONS : "receives"
+
+    SOCIETIES |o--o{ EMERGENCY_CONTACTS : "optional (nullable society_id)"
 ```
 
-*(`ATTACHMENTS` is drawn without explicit relationship lines since its FK is polymorphic and cannot be expressed as a standard ER edge — see §4.7.)*
+**Reading notes on the diagram:**
+- `||--o{` marks a mandatory-one-to-many relationship (parent required, children optional/many); `|o--o{` marks the one nullable relationship (Emergency Contacts, since `society_id` is optional to allow platform-wide defaults).
+- The `ATTACHMENTS` links are drawn even though they are **not real database foreign keys** — the diagram labels both as "no DB FK" to keep this consistent with Section 5, which documents Attachments as a service-layer-enforced polymorphic relationship, not a referential-integrity one.
+- `GATE_ACTIVITY_LOGS` shows two inbound relationships marked "XOR" because exactly one of `guest_id` / `approval_request_id` must be non-null per row (Section 6 constraint) — never both, never neither.
+- `SOCIETY_MEMBERS` → `SOCIETY_MEMBERS` is the self-referencing `decided_by` column (the approving Admin), not a second table.
 
 ---
 
-# 7. Normalization
+## 4. Primary Keys Strategy
 
-- **1NF:** Satisfied everywhere — every column is atomic (no comma-separated lists, no arrays used as a substitute for a child table). The one deliberate exception is `societies.structure_config` (JSONB) — see denormalization note below.
-- **2NF:** Satisfied — every table uses a single-column surrogate UUID PK, so there are no partial-key dependencies to violate. Composite unique constraints (e.g., `society_members(society_id, user_id, unit_identifier)`) are enforced as *constraints*, not as the primary key, keeping FKs simple everywhere else.
-- **3NF:** Satisfied — no non-key column depends on another non-key column. Example check: `invoices.total_amount` is *not* derived by a stored formula from `invoice_line_items`; it's a directly-set value reconciled by a service-layer/trigger check against the sum of line items (flagged in §4.10), which is intentional (an invoice must exist and display a total even before all line items are attached in a single transaction).
-- **BCNF:** Not separately needed — none of the tables have multiple overlapping candidate keys that would create a BCNF-specific anomaly beyond what 3NF already resolves.
-
-**Deliberate denormalization (with justification):**
-1. `societies.structure_config` as JSONB — society layouts vary too much (wings, floors, villas vs. towers) to model relationally without either a rigid schema that doesn't fit every society, or a much deeper hierarchy of `wings`/`floors`/`units` tables that the current feature set doesn't need yet (units are represented loosely as `unit_identifier` text on `society_members`). Revisit if a future feature needs to query/report on structure (e.g., "list all vacant units").
-2. `attachments.society_id` — duplicated from the owning entity purely so attachments can be queried/indexed directly per tenant without a join through five different owner tables.
-3. Recommended (not yet applied) `vehicles.society_id` and `poll_votes.notice_id` — flagged in §4.6 and §4.16 as denormalizations worth adding to support clean uniqueness constraints and lookups; not included in the base design above pending confirmation.
+- **UUID** (version 4, server-generated) is the primary key type for all 26 core tables (TRD.md Section 9, "Entity integrity | All 26 tables | UUID PK, NOT NULL, server-generated").
+- **Why UUID:** UUIDs are not natural keys, which avoids exposing sequential/guessable identifiers (relevant for QR tokens, invite tokens, and payment references) and works cleanly in a multi-tenant system where IDs must never collide across societies.
+- **Which tables:** Every table listed in Section 2 uses a UUID primary key — Societies, Users, Society Members, Invites, Financial Ledger Entries, Attachments, Complaints, Complaint Status History, Notices, Poll Options, Poll Votes, Notice Views, Chat Channels, Chat Messages, Gate Activity Logs, Invoices, Invoice Line Items, SOS Alerts, Payments, Audit Logs, Family Members, Vehicles, Guest Approval Requests, Guests, Notifications, and Emergency Contacts.
 
 ---
 
-# 8. Constraint Analysis
+## 5. Foreign Keys Strategy
 
-| Constraint type | Where applied |
-|---|---|
-| **Entity integrity** | Every table: UUID PK, `NOT NULL`, generated server-side — no natural keys used as PKs anywhere |
-| **Referential integrity** | All FKs listed in §4/§5; RESTRICT is the default for anything financial, safety-related, or audit-related; CASCADE only for true weak entities (line items, poll options, family/vehicles) |
-| **Domain integrity** | ENUMs for every fixed-vocabulary column (`role`, `status` fields, `channel_type`, etc.); regex CHECKs for `phone`, `pincode`, `email` |
-| **Business integrity** | `society_members` CHECK (`role='resident' OR unit_identifier IS NULL`); `notices` CHECK (`kind='poll' OR poll_closes_at IS NULL`); `gate_activity_logs` CHECK (exactly one of `guest_id`/`approval_request_id`); `guests` CHECK (`valid_until > valid_from`) |
-| **Unique rules** | `users.phone`, `users.email` (partial), `payments.razorpay_order_id`, `payments.idempotency_key`, `guests.qr_token`, `invites.token`, `chat_channels(society_id, channel_type)`, `invoices(society_member_id, billing_period)`, `notice_views(notice_id, society_member_id)` |
-| **Composite unique** | `society_members(society_id, user_id, unit_identifier)` |
-| **Cascade rules** | See §5 table — CASCADE for weak entities, RESTRICT for anything with regulatory/financial/safety weight |
-| **Soft-delete rules** | All tenant/business-facing tables get `deleted_at`; audit-critical and immutable tables (`payments`, `audit_logs`, `complaint_status_history`, `gate_activity_logs`, `sos_alerts`, `poll_votes`, `notice_views`) have **no delete path at all**, soft or hard, by design |
+*(Only relationships explicitly present in the source documents — 30 named foreign-key relationships plus one polymorphic relationship, per TRD.md Section 9.)*
 
----
+- Society Members → belongs to Societies
+- Society Members → belongs to Users
+- Society Members.decided_by → self-references Society Members (SET NULL on delete)
+- Invites → belongs to Societies
+- Financial Ledger Entries → belongs to Societies
+- Attachments → polymorphic owner (`owner_type` + `owner_id`) — no database-level foreign key; enforced at the service layer with a periodic orphan-sweep job
+- Complaints → belongs to Societies
+- Complaint Status History → belongs to Complaints (CASCADE)
+- Notices → belongs to Societies
+- Poll Options → belongs to Notices (CASCADE)
+- Poll Votes → belongs to Poll Options
+- Poll Votes → belongs to Society Members
+- Notice Views → belongs to Notices (CASCADE)
+- Notice Views → belongs to Society Members
+- Chat Channels → belongs to Societies
+- Chat Messages → belongs to Chat Channels (CASCADE)
+- Chat Messages → belongs to Society Members (sender)
+- Gate Activity Logs → belongs to Societies
+- Gate Activity Logs → belongs to Guests (nullable, one of two required)
+- Gate Activity Logs → belongs to Guest Approval Requests (nullable, one of two required)
+- Invoices → belongs to Societies
+- Invoices → belongs to Society Members
+- Invoice Line Items → belongs to Invoices (CASCADE)
+- SOS Alerts → belongs to Societies
+- Payments → belongs to Invoices
+- Audit Logs → belongs to Societies
+- Family Members → belongs to Society Members (CASCADE)
+- Vehicles → belongs to Society Members (CASCADE)
+- Guest Approval Requests → belongs to Societies
+- Guest Approval Requests → belongs to Society Members (requesting guard)
+- Guests → belongs to Society Members
+- Notifications → belongs to Society Members
+- Emergency Contacts → optionally belongs to Societies (nullable)
 
-# 9. Validation Rules (field-level)
+**Default rule:** RESTRICT is the default delete behavior for anything financial, safety, or audit-related. CASCADE is used only for true weak entities: Society Members → Family Members, Society Members → Vehicles, Invoices → Invoice Line Items, Complaints → Complaint Status History, Notices → Poll Options, Poll Options → Poll Votes, Notices → Notice Views, Chat Channels → Chat Messages.
 
-| Field | Rule |
-|---|---|
-| `users.phone` | E.164 format, India-first (`^\+91[6-9]\d{9}$` recommended, or general `^\+[1-9]\d{7,14}$` if the platform expects NRIs) |
-| `users.email` | Standard email regex; optional field |
-| `users.password_hash` | Enforced pre-hash at API: min 8 chars, ≥1 letter, ≥1 number, ≥1 special char |
-| `societies.pincode` | `^[0-9]{6}$` (Indian PIN code) |
-| `financial_ledger_entries.amount` / `invoices.total_amount` / `invoice_line_items.amount` | `> 0`, max 2 decimal places, `NUMERIC(12,2)` caps at ₹9,999,999,999.99 |
-| `invoices.billing_period` | `^\d{4}-(0[1-9]|1[0-2])$` |
-| `family_members.age` | 0–120 |
-| `vehicles.plate_number` | Indian format regex `^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$` (allow override for edge-format plates) |
-| `guests.valid_until` | Must be `> valid_from`; service layer additionally caps max duration (e.g., 30 days) per resident-defined stay, per PRD |
-| `notices.poll_closes_at` | Must be in the future at creation time |
-| `sos_alerts` | No free-text required — designed for a single tap, so validation is about *rate limiting* (service layer) rather than field shape |
-| `complaints.category` | Recommend a bounded picklist (enum) rather than free text once categories stabilize — currently VARCHAR to stay flexible during early phases |
-| Enum fields generally | Value must be in the declared ENUM set; DB rejects anything else — this *is* the "allowed values" validation |
-| Dates (`due_date`, `entry_date`, etc.) | Must not be absurdly in the past/future — service-layer sanity check, not a DB constraint |
-
----
-
-# 10. Security Design
-
-## 10.1 Role-based access (permission matrix)
-
-| Resource | Admin | Resident | Guard |
-|---|---|---|---|
-| `financial_ledger_entries` | CRUD (own society) | No access | No access |
-| `invoices` / `payments` | CRUD (own society) | Read own only | No access |
-| `complaints` | Read all, update status | Read all (per PRD), create own | No access |
-| `notices` / `polls` | CRUD | Read, vote | Read (if relevant) |
-| `chat_messages` (community) | R/W | R/W | R/W (if included as member) |
-| `chat_messages` (admin_broadcast) | R/W | Read only | Read only |
-| `guests` | Read all (society) | CRUD own | Read (for scanning) |
-| `guest_approval_requests` | Read all | Respond to own | Create |
-| `gate_activity_logs` | Read all | Read own visitors | Create, read own-society |
-| `sos_alerts` | Read/resolve all | Create, read own | Create, read/acknowledge |
-| `society_members` (roster) | CRUD | Read own row only | Read own row only |
-| `audit_logs` | Read own society | No access | No access |
-
-This matrix is enforced at the **service layer**, keyed off `role` + `society_id` in the JWT/session payload (RULES §4) — Postgres Row-Level Security (RLS) is recommended as a defense-in-depth layer (flagged as an implementation decision for the team to confirm, since RLS adds operational complexity Drizzle doesn't manage natively).
-
-## 10.2 Sensitive columns
-- `users.password_hash` — never selected in any general query; bcrypt/argon2, never reversible.
-- `payments.razorpay_signature`, `razorpay_order_id/payment_id` — not secrets themselves, but should never be logged verbatim in plaintext application logs.
-- `guests.qr_token` — must be an unguessable, signed token (RULES §6); never logged in full (truncate in logs).
-- `users.phone`, `family_members`, `vehicles.plate_number`, guest name/phone fields — DPDP-sensitive personal data; access logged via `audit_logs` for admin reads of resident data.
-
-## 10.3 Encryption
-- Passwords: hashed (bcrypt/argon2), never encrypted-and-reversible.
-- At-rest: rely on Postgres/RDS-level encryption at rest (infra concern, not schema).
-- In-transit: TLS everywhere (infra concern).
-- No column-level application encryption is recommended for MVP scope — flagged as a future consideration if a specific regulator/auditor requires it for phone/financial fields.
-
-## 10.4 Audit logs
-Covered by `audit_logs` (§4.26) — every mutating admin action (approve member, edit ledger, change complaint status, resolve SOS) should write one row. Recommend this be a service-layer concern (a small `logAudit()` helper called after every state-changing service function), not a DB trigger, so the `metadata` diff can be constructed with full application context.
-
-## 10.5 Soft delete vs hard delete
-- **Soft delete** (`deleted_at`) is the default and only delete mechanism for: `societies`, `users`, `family_members`, `vehicles`, `financial_ledger_entries`, `complaints`, `notices`, `chat_messages`, `emergency_contacts`, `notifications`.
-- **No delete at all** (immutable/audit): `payments`, `audit_logs`, `complaint_status_history`, `gate_activity_logs`, `sos_alerts`, `poll_votes`, `notice_views`.
-- **Hard delete** is not used anywhere in this design — flagged: if DPDP "right to erasure" ever requires *actual* removal of a user's PII rather than a soft-delete flag, that's a separate anonymization job (scrub `full_name`/`phone`/`email` to placeholders while keeping the row for referential/financial integrity), not a `DELETE` statement — worth a dedicated design pass before launch.
+**ON UPDATE rule:** Not specified in the provided project documents for any foreign key.
 
 ---
 
-# 11. Performance Design
+## 6. Constraints
 
-- **Large data handling:** `gate_activity_logs`, `chat_messages`, `notifications`, and `audit_logs` are the highest-growth tables (one row per real-world event, potentially thousands/month per society). All four get `(society_id, created_at DESC)` composite indexes for time-ordered pagination.
-- **Pagination strategy:** Cursor-based (keyset) pagination on `created_at` + `id` tie-breaker for all feed-style reads (notifications, chat, activity log) rather than `OFFSET`, since offset pagination degrades badly once these tables reach six-figure row counts.
-- **Caching strategy:** Read-heavy, low-change data — `emergency_contacts`, `societies.structure_config`, active `chat_channels` — are good Redis-cache candidates keyed by `society_id`. Financial and gate-activity data should NOT be cached (correctness > speed there).
-- **Archiving strategy:** `gate_activity_logs` and `chat_messages` older than a defined window (e.g., 12 months) are candidates for moving to cold storage/partition rather than being queried live indefinitely — ties into the DPDP-driven guest-data retention window flagged in §1.5.
-- **Partitioning:** Recommend **range partitioning by month** on `gate_activity_logs` and `audit_logs` once a society base is large enough that these tables are the growth drivers; not needed at MVP scale, but the `created_at`-keyed design here makes it a straightforward retrofit.
-- **Query optimization:** Every FK column gets an index (see §12); every `society_id` column gets an index since virtually every query is tenant-scoped first.
-- **Expected record growth (rough order-of-magnitude per society per year):** `gate_activity_logs` (thousands–tens of thousands), `chat_messages` (thousands), `notifications` (thousands), `payments`/`invoices` (hundreds), `complaints`/`notices` (tens–hundreds), everything else (dozens).
+*(Only constraints explicitly present in the source documents.)*
+
+**Societies**
+- pincode → must match `^[0-9]{6}$`
+- structure_config → must be a JSON object
+
+**Users**
+- phone → UNIQUE, NOT NULL
+- email → UNIQUE (only when present)
+- password_hash → NOT NULL (pending confirmation of auth mechanism); minimum 8 characters, 1 number, 1 special character
+
+**Society Members**
+- (society_id, user_id, unit_identifier) → composite UNIQUE — prevents duplicate pending join requests for the same unit
+- unit_identifier → required only when role = 'resident'
+
+**Invites**
+- token → UNIQUE
+
+**Financial Ledger Entries**
+- amount → NOT NULL, must be greater than 0
+
+**Notices**
+- poll_closes_at → NOT NULL only when kind = 'poll'; must be a future date/time at creation
+
+**Poll Options**
+- A poll (Notice) must have at least 2 associated Poll Options (enforced at the service layer, not a database CHECK)
+
+**Notice Views**
+- (notice_id, society_member_id) → composite UNIQUE
+
+**Chat Channels**
+- (society_id, channel_type) → composite UNIQUE
+
+**Gate Activity Logs**
+- Exactly one of guest_id / approval_request_id must be non-null
+
+**Invoices**
+- total_amount → NOT NULL, must be greater than 0
+- (society_member_id, billing_period) → composite UNIQUE (flagged as potentially unresolved for ad-hoc invoicing)
+
+**Invoice Line Items**
+- Sum of all line-item amounts for an invoice must equal the invoice's total_amount (service-layer/trigger enforced)
+
+**Payments**
+- razorpay_order_id → UNIQUE
+- idempotency_key → UNIQUE
+- status → limited to the transitions Pending → Paid, Paid → Corrected, Corrected → Paid
+
+**Family Members**
+- age → must be between 0 and 120
+
+**Guests**
+- qr_token → UNIQUE
+- valid_until → must be greater than valid_from
+
+**Guest Approval Requests**
+- version → used for optimistic concurrency (must increment on each decision write)
+
+**General**
+- All enum-typed fields must contain only the declared set of values (database rejects otherwise).
 
 ---
 
-# 12. Index Strategy
+## 7. Indexing Strategy
 
-| Table | Index | Why |
+*(Only indexes explicitly documented, TRD.md Section 17.)*
+
+**Society Members**
+- (society_id, user_id, unit_identifier) — auth resolution, duplicate-request check
+
+**Users**
+- phone (unique)
+- email (unique, partial)
+
+**Invoices**
+- (society_member_id, billing_period) — unique
+- (society_id, status) — admin overdue screen, resident dues screen
+
+**Payments**
+- razorpay_order_id (unique)
+- idempotency_key (unique) — webhook dedup
+
+**Gate Activity Logs**
+- (society_id, occurred_at descending) — activity feed pagination
+
+**Chat Messages**
+- (channel_id, created_at descending) — chat pagination
+
+**Notifications**
+- (society_member_id, read_at, created_at descending) — unread-first hub query
+
+**Complaints**
+- (society_id, status) — admin status filtering
+
+**Notices**
+- (society_id, kind, created_at descending) — feed + poll filtering
+
+**Guests**
+- qr_token (unique) — O(1) scan validation
+
+**Vehicles**
+- plate_number — guard plate lookup (a recommended, not-yet-applied denormalized society_id column would strengthen this)
+
+**SOS Alerts**
+- (society_id, status) — active-alerts dashboard
+
+**Audit Logs**
+- (society_id, created_at descending)
+- (entity_type, entity_id) — compliance lookups
+
+**General rule:** Every table carrying a `society_id` column receives a B-tree index on it, since virtually every query is tenant-scoped first. Every foreign key receives a supporting index, since PostgreSQL does not automatically index the referencing side of a foreign key.
+
+---
+
+## 8. Migration Strategy
+
+- **Tooling:** Drizzle ORM's migration tooling manages all schema changes, consistent with the documented ORM choice (TRD.md Section 1; BackendArchitecture.md Section 13).
+- **Version Control:** The schema lives in source control under the database layer (`db/`), so every change is tracked and reviewable alongside application code (BackendArchitecture.md Section 4).
+- **Safe Migration Process:** Schema changes must stay aligned with the already-agreed schema; any deviation is flagged and discussed before being applied (Rules.md Sections 5, 12). AI-assisted development must not change the schema, auth model, or tenancy design without explicit confirmation, since these are foundational and expensive to unwind later (Rules.md Section 8). AI-assisted work should ask before deleting or overwriting existing migrations — additive changes are the default; destructive ones need confirmation.
+- **Exact migration commands, environments, or rollback tooling:** Not specified in the provided project documents.
+
+---
+
+## 9. Backup Strategy
+
+**Not specified in the provided project documents.** None of the five source documents describe a backup schedule, retention period, or restore-testing process. The only retention-related rule documented is functional, not a backup policy: Gate Activity Logs are retained for 90 days and then deleted, with all searches, exports, and access to those logs audited (PRD.md Section 4A.VI; Rules.md Section 9).
+
+- Daily backups: Not specified in the provided project documents.
+- Weekly backups: Not specified in the provided project documents.
+- Restore testing: Not specified in the provided project documents.
+- Backup retention: Not specified in the provided project documents.
+
+---
+
+## 10. Database Best Practices
+
+- **Soft delete where documented:** Applied as the only delete mechanism for Societies, Users, Family Members, Vehicles, Financial Ledger Entries, Complaints, Notices, Chat Messages, Emergency Contacts, and Notifications (via a `deleted_at` column).
+- **No delete for financial/safety/audit data:** Payments, Audit Logs, Complaint Status History, Gate Activity Logs, SOS Alerts, Poll Votes, and Notice Views are never deleted at the row level — hard delete is not used anywhere in this design.
+- **Tenant scoping on every business table:** A `society_id` column is present and enforced in every query on every business table — no cross-tenant data leaks, ever.
+- **UUID usage:** Every table uses a server-generated UUID primary key rather than a natural key.
+- **Foreign key integrity:** Database-level foreign keys are used everywhere a relationship exists, except the one documented polymorphic relationship (Attachments), which is enforced at the service layer instead, with a periodic orphan-sweep job.
+- **Immutable audit trails:** Payment corrections, complaint status changes, and DPDP-sensitive-data reads are captured as new, additive audit rows rather than overwriting the original record.
+- **Avoid duplicate data:** Files are referenced through a single shared Attachments table rather than duplicating file columns across every entity that can carry an attachment.
+- **Consistent naming and parameterized access:** All database access goes through Drizzle's query builder — no raw SQL string concatenation — to keep naming and query construction consistent and to prevent SQL injection.
+- **Audit timestamps:** Timestamp columns (`created_at`, `occurred_at`, `entry_date`, `decided_at`, `paid_at`, `read_at`) are used wherever the source documents describe time-based ordering, retention, or audit needs.
+
+---
+
+## 11. Normalization Analysis (1NF, 2NF, 3NF) & Denormalization Logic
+
+*Unlike Sections 1–10, which strictly extract what the five source documents state, this section is an added technical analysis — it evaluates the schema already documented in Section 2 against standard normalization theory and explains where the schema deliberately departs from strict normal form, and why. No new table or column is introduced here.*
+
+### 1NF — Atomic Columns, No Repeating Groups
+
+A table is in 1NF when every column holds a single atomic value (no arrays/repeating groups packed into one field) and every row is uniquely identifiable.
+
+- **Satisfied across all 26 tables:** every table has a single-column UUID primary key (Section 4), and there are no comma-separated or array-packed columns anywhere in Section 2.
+- **Documented exceptions, and why they're acceptable:** `societies.structure_config` and `audit_logs.metadata` are JSON/JSONB columns. Strictly speaking, a JSON blob is not "atomic" in the classical 1NF sense. These two are treated as deliberate, documented exceptions rather than violations, because:
+  - `structure_config` stores a society's wing/block/flat layout, which is inherently variable-shaped per society (some societies have wings, some just flat numbers) — normalizing it into a rigid `wings`/`blocks`/`flats` table structure isn't specified anywhere in the source documents, and the documents themselves treat it as "must be a JSON object," not a relational structure.
+  - `audit_logs.metadata` stores a free-form diff/correction-reason payload that is written once and read for compliance review, never queried relationally (e.g., never filtered by an individual field inside the JSON) per anything documented — so normalizing it into child rows would add joins for no query benefit.
+
+### 2NF — No Partial Dependency on Part of the Key
+
+2NF only becomes a concern when a table has a **composite** primary key and some non-key column depends on only part of that key.
+
+- **Trivially satisfied everywhere:** every one of the 26 tables uses a single-column UUID surrogate key (Section 4) — there is no composite primary key anywhere in this schema, so partial-key dependency cannot occur. The composite structures that do exist (e.g., `(society_id, user_id, unit_identifier)` on Society Members, `(notice_id, society_member_id)` on Notice Views, `(society_id, channel_type)` on Chat Channels) are all **unique constraints**, not primary keys — they prevent duplicate rows but do not change 2NF status.
+
+### 3NF — No Transitive Dependency (Non-Key Columns Depend Only on the Key)
+
+3NF asks: does every non-key column depend on the whole key and nothing but the key, or does it actually depend on another non-key column?
+
+**Tables that cleanly hold 3NF:** Societies, Users, Invites, Complaints, Complaint Status History, Notices, Poll Options, Poll Votes, Notice Views, Chat Channels, Chat Messages, Gate Activity Logs, SOS Alerts, Family Members, Guest Approval Requests, Guests, Notifications, Emergency Contacts — in each, every column describes only the entity named by that row's own primary key, with no column that is really "about" a different row.
+
+**Deliberate departures from strict 3NF (i.e., intentional denormalization), documented in Section 2:**
+
+| Table / Column | What 3NF would say | Why the schema denormalizes anyway |
 |---|---|---|
-| All tables with `society_id` | B-tree on `society_id` | Every query is tenant-scoped first |
-| `society_members` | Composite `(society_id, user_id, unit_identifier)` UNIQUE (also serves as lookup index) | Auth payload resolution, join-request checks |
-| `users` | Unique `phone`; Unique partial `email WHERE email IS NOT NULL` | Login lookup |
-| `invoices` | Composite `(society_member_id, billing_period)` UNIQUE; `(society_id, status)` | Resident's "my dues" screen; admin's "overdue invoices" screen |
-| `payments` | Unique `razorpay_order_id`; Unique `idempotency_key` | Webhook dedup lookups |
-| `gate_activity_logs` | Composite `(society_id, occurred_at DESC)` | Activity feed pagination (§11) |
-| `chat_messages` | Composite `(channel_id, created_at DESC)` | Chat pagination |
-| `notifications` | Composite `(society_member_id, read_at, created_at DESC)` | "unread first, newest first" hub query |
-| `complaints` | Composite `(society_id, status)` | Admin filtering by status |
-| `notices` | Composite `(society_id, kind, created_at DESC)` | Feed + poll filtering |
-| `guests` | Unique `qr_token` | O(1) scan validation lookup |
-| `vehicles` | `plate_number` (plus recommended denormalized `society_id` — see §6) | Guard's plate lookup at the gate |
-| `sos_alerts` | Composite `(society_id, status)` | Active-alerts dashboard |
-| `audit_logs` | Composite `(society_id, created_at DESC)`, `(entity_type, entity_id)` | Compliance lookups both by time and by "show me history of this record" |
+| `invoices.total_amount` | Should be computed on demand from `SUM(invoice_line_items.amount)`, not stored redundantly on the parent | Stored directly on Invoices for fast reads (dues screens, receipts) without a join + aggregation on every request; kept in sync via a service-layer/trigger rule requiring the sum to always equal `total_amount` (Section 6) |
+| `vehicles.society_id` (recommended, not yet applied) | `society_id` is derivable transitively via `society_member_id → society_members.society_id`, so storing it again on Vehicles is redundant | Flagged in Section 2/7 as a recommended denormalization specifically so the Guard's plate-number lookup can filter by `society_id` directly, instead of joining through Society Members on every gate scan — a tenant-isolation and latency trade, not an oversight |
+| `poll_votes.notice_id` (recommended, not yet applied) | `notice_id` is derivable transitively via `poll_option_id → poll_options.notice_id`, so storing it again on Poll Votes is redundant | Flagged in Section 2 as the missing piece that would let "one vote per resident per poll" be enforced with a plain composite UNIQUE constraint instead of a join-based check |
+| `attachments` (`owner_type` + `owner_id`) | A normalized design would give each attachable entity (Ledger Entries, Notices) its own dedicated attachment table or a proper foreign key | Deliberately polymorphic to avoid duplicating file-reference columns across every entity that can carry a file; the trade is giving up database-level referential integrity for that one table (service-layer check + orphan-sweep job instead) |
 
-All FKs get a supporting index by default (Postgres does not auto-index the FK side) — this table calls out the *additional* composite/covering indexes beyond the automatic FK indexes.
+**Summary:** The core transactional schema sits at 3NF. Every place it steps away from 3NF is a small, explicitly named, and already-documented decision (either already applied, like `invoices.total_amount`, or explicitly flagged as "recommended, not yet applied," like the two derivable-column cases) — not an accidental design gap. The guiding logic in every case is the same: normalize by default; denormalize only a single, specific column when a real, high-frequency query path (gate scan, dues screen, vote-uniqueness check) would otherwise require an extra join on every request.
 
 ---
 
-# 13. Scalability
+## 12. Performance & Scalability: 100K vs 10M Records
 
-| Scale | Assessment |
-|---|---|
-| 100K records (per table) | No changes needed — UUID PKs + the indexes above comfortably handle this on a single Postgres instance |
-| 1M records | Still fine for most tables; `gate_activity_logs`/`chat_messages`/`audit_logs` should have partitioning evaluated at this point per §11 |
-| 10M records | Requires partitioning (by month, per §11) on the high-growth tables, plus read-replica(s) for reporting/admin-dashboard queries so they don't compete with write-path traffic (payments, gate scans) |
-| Multi-tenant | Already designed in — `society_id` on every business table, enforced at the service layer and recommended for Postgres RLS as defense-in-depth (§10.1) |
-| Horizontal scaling | Postgres itself scales vertically more easily than horizontally; the multi-tenant `society_id` design does, however, make a future move to **tenant-sharded** databases (e.g., large societies or enterprise customers on dedicated DBs) straightforward, since every table already carries its shard key |
-| Future modules | The polymorphic `attachments` table and the generic `notifications` table are deliberately reusable so that future modules (vendor directory, staff attendance — RULES §11 "Known Gaps") can plug into both without new file-handling or notification infrastructure |
+*This section is also an added technical analysis rather than a literal extraction from the source documents — it takes the indexing strategy already documented in Section 7 and the keyset-pagination requirement already referenced from TRD.md Section 17, and reasons about how the same schema behaves at two different data volumes. Where a recommendation goes beyond what the source documents specify, it is called out explicitly.*
+
+### Why 100K vs 10M matters here
+
+Most tables in this schema are bounded by the number of societies and residents (Societies, Users, Society Members, Invoices) — these grow slowly and predictably. A smaller set of tables are **event-logging tables** that grow with *activity*, not headcount: Gate Activity Logs, Notifications, Chat Messages, Payments, Audit Logs, Poll Votes, Notice Views. These are the tables where the difference between 100K and 10M rows actually changes the right design decision.
+
+### At ~100K rows (early-stage, single-region, moderate number of societies)
+
+- The documented indexes (Section 7) are sufficient on their own — a B-tree on `(society_id, occurred_at DESC)` or `(society_id, status)` comfortably serves both point lookups and feed pagination with no special tuning.
+- OFFSET-based pagination, if it were used instead of the documented keyset approach, wouldn't yet be painful at this size — but the schema already commits to keyset pagination (TRD.md Section 17), so this isn't a live risk either way.
+- A single primary PostgreSQL instance handles both transactional (writes: gate scans, payments, chat) and reporting-style (Admin's broader activity reports) queries without contention.
+- JSONB columns (`structure_config`, `metadata`) don't need a GIN index — sequential scans over a few thousand society rows or audit rows are effectively instant.
+- The 90-day Gate Activity Log retention rule (PRD.md Section 4A.VI) can be implemented as a simple scheduled `DELETE WHERE occurred_at < now() - interval '90 days'` job without meaningfully affecting table bloat or autovacuum.
+- Autovacuum defaults are fine; no partitioning, caching layer, or read replica is necessary yet.
+
+### At ~10M rows (mature, multi-society, multi-year activity history)
+
+At this volume, the *event-logging* tables are the ones under pressure — not the tenant/master tables:
+
+- **Retention must move from `DELETE` to partition-drop.** A row-by-row `DELETE WHERE occurred_at < ...` job against 10M+ Gate Activity Log rows generates heavy WAL traffic and leaves large amounts of dead tuple bloat for autovacuum to clean up, which competes with live traffic. Range-partitioning `gate_activity_logs` by month on `occurred_at`, and enforcing the 90-day retention rule by dropping whole expired partitions, turns an O(n) delete-and-vacuum operation into an O(1) `DROP PARTITION` — this is a scaling recommendation, not something specified in the source documents.
+- **Keyset pagination stops being "nice to have" and becomes load-bearing.** OFFSET-based pagination degrades roughly linearly with offset depth because PostgreSQL still has to scan and discard every skipped row; at 10M rows, a resident scrolling deep into Chat Messages or an Admin paging through Gate Activity Logs on an OFFSET-based query would time out in practice. The schema already specifies keyset pagination (TRD.md Section 17) — at this scale that choice is the difference between the feature working and not.
+- **Soft-deleted rows need a partial index.** Tables like Notifications and Financial Ledger Entries use `deleted_at` for soft delete. At 10M rows, an index that doesn't exclude soft-deleted rows forces the planner to filter them out at query time; a partial index (`WHERE deleted_at IS NULL`) keeps the "unread-first, newest-first" Notification Hub query (Section 7) fast without scanning rows that will never be shown again.
+- **Immutable/no-delete tables (Payments, Audit Logs, Poll Votes, Notice Views) grow forever by design** — the documents are explicit these are never hard-deleted. At 10M+ rows, that's fine for the documented compliance-lookup index (`entity_type, entity_id`), but it argues for time-based partitioning purely for storage-tier reasons (moving old partitions to cheaper/cold storage) — not for deletion, since the documents never permit deleting these rows.
+- **Read/write separation becomes worth considering.** Real-time flows (SOS alerts, guest approval decisions, gate scans) are latency-sensitive writes; Admin/Landlord "broader activity reports" (Section 2, Gate Activity Monitor) are read-heavy and can tolerate slight staleness. At 100K rows a single instance serves both fine; at 10M rows, routing reporting-style reads to a replica avoids report queries competing with the SOS/gate-scan write path.
+- **A cache layer becomes worth it for hot, repeated aggregates** — e.g., unread notification counts, live poll tallies, the emergency contact directory. These are read far more often than they change; at 10M rows recomputing them from the base tables on every request is wasteful, whereas at 100K rows it's negligible. This is a forward-looking recommendation, not something the source documents specify.
+- **Backup approach needs to change.** Section 9 already notes backup strategy is unspecified in the source documents. Worth flagging here: a nightly logical dump (`pg_dump`) that's perfectly workable at 100K rows becomes impractical at 10M+ rows (dump duration, storage, restore time); continuous physical/WAL-based backup with point-in-time recovery is the practical requirement at that scale. This is an operational recommendation, not a documented requirement.
+- **Tenant growth pattern matters for *which* scaling lever to pull.** Because every business table is `society_id`-scoped (Section 10), row growth to 10M is expected to come from *many* societies each contributing a modest, steady stream of gate scans/messages/notifications over time — not from one outsized tenant. That makes **time-based partitioning** of the event-logging tables the right first lever. Tenant-based sharding (splitting societies across multiple databases) would only become relevant if a single society's data volume badly outgrows the rest, which nothing in the source documents suggests is the expected shape of growth.
+
+### Net takeaway
+
+The schema's existing choices — UUID surrogate keys, tenant-scoped `society_id` indexes on every business table, and mandated keyset pagination — already point toward good scaling behavior. The gap between 100K and 10M rows is concentrated in a small set of append-heavy, time-ordered tables (Gate Activity Logs, Notifications, Chat Messages, Payments, Audit Logs), where the fix is consistently the same pattern: partition by time, retain via partition-drop instead of row-by-row delete, and keep hot dashboard aggregates in a cache rather than recomputing them per request.
 
 ---
 
-# 14. Missing Requirements (recap, consolidated from §1.5)
-
-1. Delete permissions/policy for complaints, notices, and ledger entries — not specified in PRD/RULES.
-2. Whether one `user` can belong to multiple societies — assumed yes; changes the composite key on `society_members` if the answer is no.
-3. Guest/visitor data retention window for DPDP compliance — no number given; 90 days proposed as a placeholder.
-4. Whether a resident can hold multiple units in one society — assumed yes (one row per unit).
-5. Ad-hoc ("specific user") invoices vs. the monthly `billing_period` unique constraint on `invoices` — may need a nullable/variant billing period for one-off charges.
-6. Auth mechanism — password-based vs. OTP-only login for `users.password_hash` (marked required-with-an-asterisk).
-7. Vendor directory and staff attendance — explicitly out of scope for this schema pass per RULES §11; will need their own design pass when prioritized.
-
----
-
-# 15. Final Database Review
-
-**Checked for:**
-- **Missing tables:** None identified beyond the out-of-scope items in §14.7. Vendor directory / staff attendance intentionally excluded (not yet spec'd).
-- **Missing relationships:** None — every entity in §3 has at least one relationship in §5.
-- **Duplicate tables:** None — `notices`/`poll_options` deliberately merge notice+poll into one table rather than two near-identical ones (flagged decision, §4.14).
-- **Redundant columns:** `attachments.society_id` and the recommended `vehicles.society_id`/`poll_votes.notice_id` are intentional, justified denormalizations (§6), not accidental redundancy.
-- **Circular references:** None in the FK graph. The one self-reference (`society_members.decided_by → society_members.id`) is a standard recursive relation, not a cycle.
-- **Naming issues:** Consistent `snake_case`, singular concept/plural table name convention (`invoices`, not `Invoice`), consistent `_id` suffix for FKs, consistent `_at` suffix for timestamps.
-- **Constraint issues:** The two soft spots are (a) `attachments.owner_id` being a polymorphic FK with no DB-level referential integrity, mitigated by a service-layer check + periodic orphan sweep, and (b) `invoice_line_items` sum vs. `invoices.total_amount` consistency, which needs a trigger or transactional service-layer enforcement since Postgres has no native "sum of children equals parent" constraint.
-- **Security issues:** RBAC is service-layer only in this design; Postgres RLS is recommended as defense-in-depth but not mandated — flagged for a team decision given the added operational overhead.
-- **Performance problems:** None at MVP scale; growth-driver tables and their indexing/partitioning path are called out in §11–§12.
-- **Scalability problems:** None blocking; the tenant-shard-readiness built into every table (§13) is the main structural safeguard for a growing multi-society SaaS.
-
-**Suggested improvements before implementation begins:**
-1. Resolve the seven open items in §14 with the product owner before writing migrations — RULES §8 explicitly forbids inventing scope/schema decisions unilaterally.
-2. Decide on the `attachments` polymorphic pattern vs. per-entity file columns — the design here favors reuse, but it's the one place referential integrity is deliberately traded away, and the team should sign off on that trade explicitly.
-3. Add the two flagged denormalized columns (`vehicles.society_id`, `poll_votes.notice_id`) if the team agrees, to get clean single-table UNIQUE constraints instead of join-based enforcement.
-4. Decide the guest-data retention window (DPDP) as an actual number, not the 90-day placeholder proposed here.
-5. Confirm the auth mechanism (password vs. OTP) so `users.password_hash` nullability is settled before Phase 1 migrations are written.
+*This Database Design Document is derived strictly from `PRD.md`, `TRD.md`, `Rules.md`, the User Flow & Navigation Document, and `BackendArchitecture.md`. No table, column, relationship, or constraint has been added beyond what these five documents state; every point they leave open is marked "Not specified in the provided project documents." Sections 3.1, 11, and 12 are exceptions to that rule by design — they are added technical analysis (ER visualization, normalization review, and scale reasoning) built on top of the documented schema, and are labeled as such at the top of each.*
