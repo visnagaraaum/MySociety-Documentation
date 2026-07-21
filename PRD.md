@@ -2,7 +2,7 @@ Here is the updated Product Requirement Document (PRD). All mandatory legal docu
 
 ---
 
-# Product Requirement Document (PRD): [App Name]
+# Product Requirement Document (PRD): MySociety
 
 ## 1. Overview
 
