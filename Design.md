@@ -39,3 +39,29 @@
   * **Recovery Behavior:** Failed requests show inline error message with timestamp; user can retry or dismiss and receive notification later.
   * **Focus Management:** Modal receives focus on open; focus trapped within modal; restored to trigger element (notification) on close.
   * **One Decision Rule:** Modal enforces atomic approval/rejection; decision locked after submission; subsequent duplicate requests from same guard show cached result for 5 minutes.
+
+
+  ## 4.Core UI Design System Principles
+
+    * **Zero Nested Menus:** Navigation must be flat and straightforward, avoiding deep accordion menus or hidden swipe gestures that could confuse senior residents.
+    * **Large Iconography & Clear Affordances:** Use universally recognized icons (e.g., an ambulance/shield for SOS, a home for flats, a QR code for visitor passes) paired with explicit text labels.  
+    * **High-Contrast Color Palette:** Ensure WCAG AA/AAA compliance by pairing dark text (e.g., deep charcoal #1E293B) on clean, high-reflectance backgrounds (white #FFFFFF or off-white #F8FAFC).
+    * **Role-Isolated Component Trees:** Do not build a single shared dashboard component that heavily branches conditionally on role inside. Build separate, modular component trees for Admin, Resident, and Guard to keep UI complexity minimal and maintainable.  
+
+
+  ## 5. Role-Specific UI Design Guidelines
+
+    * **A. Secretary / Admin Dashboard (Web-Optimized Command Center)** 
+        * **Single-Tap Action Hub:** Design the command dashboard so every core management module (e.g., User Approvals, Financial Ledger, Complaint Management, Notice Board) is accessible via a dedicated, single-tap primary action button.
+        * **Structured Financial Ledgers:** For the Financial & Accounting Ledger and Billing Generator, use clean, data-dense tables with clear visual distinction between income/expense entries and maker-checker approval statuses. 
+        * **Kanban Complaint Feed:** Present resident complaints in a clean, visual Kanban board or categorized layout (New, In-Progress, Resolved) to simplify tracking and staff assignment. 
+
+    * **B. Resident Dashboard (Clutter-Free & Adaptive Mobile UI)** 
+        * **Dynamic Sub-Role Interfaces:** Cleanly adapt the interface for Owner-Residents, Landlords (Non-Resident Owners), and Tenant-Residents without UI clutter. Landlords should see dedicated tiles for the Tenant Governance Dashboard and NOC Vault, while Tenants see streamlined Digital Rental Onboarding and gate pass tools.  
+        * **Tabbed Financial Statements:** Design the Dues & Ledger History with a simple, high-contrast tabbed interface separating Pending Dues from Completed Dues.  
+        * **One-Tap SOS Panic Button:** Feature a prominent, highly visible emergency SOS trigger on the home screen that instantly alarms the guard gate, alerts the admin, and notifies emergency family contacts.  Deep-Linking Notification Hub: Ensure every notification item clearly indicates its source and deep-links directly into the relevant module on tap.  
+    
+    * **C. Security Guard Dashboard (High-Speed Gate Interface)**
+        * **Utilitarian & Rapid Data Entry:** Optimize the interface for handheld mobile devices or budget tablets used at the gate, featuring oversized input fields and high-speed form submission.  
+        * **Unmistakable Visual Feedback:** When a guard logs a visitor or scans a QR pass, use high-contrast color shifts—"Approved/Green" for allowed entry or "Denied/Red" for rejected visitors/unapproved NOCs.  
+        * **Prominent Scanner Modes:** Provide distinct, easy-to-trigger camera modes for the Universal QR Access Scanner (guests/amenities) and the Move-In/Move-Out Truck Scanner.  

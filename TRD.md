@@ -1,3 +1,9 @@
+# MySociety — Frontend Technical Requirements Document (TRD)
+
+Flutter (Dart) — Targets iOS and Android from a single codebase for the Resident (Owner, Landlord, Tenant) and Security Guard dashboards
+
+
+
 # MySociety — Backend Technical Requirements Document (TRD)
 
 *Generated strictly from six source documents: `PRD.md`, `RULES.md`, `Design.md`, `MysocietyBackendArchitecture.md`, `MysocietyDatabaseDesign.md`, `MysocietyPostgresqlDrizzleSchema.md`. Nothing below invents a feature, API, table, workflow, or business rule beyond what those six documents state. Wherever a detail is not present in the source set, this document says **"Not specified in the provided documentation."** rather than guessing.*
