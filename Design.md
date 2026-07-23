@@ -1,14 +1,14 @@
 # Design Specifications: [MySociety]
 
 ## 1. Visual Identity & Theme
-* **Vibe/Tone:** Modern, clean, professional
+* **Vibe/Tone:** Modern, clean , professional , seamless , use logo for appropriate features.
 * **Color Palette:**
-  * **Primary:** `#0056D2` 
-  * **Secondary:** `#00C2A0`
-  * **vibrant:** `#FF7F32`
+  * **Primary:** `#0C2340` 
+  * **Secondary:** `#ffffff`
+  <!-- * **vibrant:** `#FF7F32`
   * **Background (Light):** `#FFFFFF`
   * **Background (Dark):** `#121212`
-  * **Error/Alert:** `#FF5252`
+  * **Error/Alert:** `#FF5252` -->
 
 ## 2. Typography
 * **Primary Font:** Noto Sans 
