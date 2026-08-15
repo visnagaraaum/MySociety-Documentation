@@ -1,5 +1,249 @@
 MySociety — Backend Technical Requirements Document (TRD)
 
+Approved Technical Amendment — Platform Super Admin (2026-08-14)
+
+This amendment adds a separate MySociety company/operator security domain. It does not add super_admin to society_members.role, does not grant platform tokens access to existing tenant routes, and does not claim implementation completion. Existing tenant APIs remain unchanged unless this section explicitly says otherwise.
+
+Required modules and request architecture
+
+platform-auth: platform login, MFA verification, refresh, logout, and current-staff identity.
+
+platform-dashboard: cross-society summary and health/operations metadata.
+
+platform-societies: society provisioning, founding-Admin handover, lifecycle, and read-only operational record views.
+
+platform-staff: internal MySociety staff invitation/status management.
+
+platform-audit: immutable platform activity/security history.
+
+All platform modules preserve route → Zod validate → service → respond, central typed errors, request IDs, Pino redaction, and Drizzle parameterization. Routes mount under /api/v1/platform and use dedicated platform auth/RBAC middleware.
+
+Platform authentication contract
+
+Platform staff authenticate through a separate web flow; they do not receive a Selection JWT and do not select a society membership.
+
+Password verification is followed by mandatory MFA before a Platform Access Token is issued.
+
+Platform Access Tokens use a distinct token type/audience and separate signing configuration from tenant Access Tokens.
+
+Platform refresh sessions store only opaque-token hashes, rotate on every use, and are revocable.
+
+Platform token on a tenant route returns 403 PLATFORM_TOKEN_NOT_ALLOWED; tenant token on a platform route returns 403 TENANT_TOKEN_NOT_ALLOWED.
+
+Platform roles are platform_owner | platform_admin | platform_viewer. platform_viewer is read-only. Staff/lifecycle permissions require platform_owner or an explicitly authorized platform_admin.
+
+Approved platform API inventory (21 endpoints)
+
+#
+
+Method
+
+Endpoint
+
+Purpose
+
+1
+
+POST
+
+/platform/auth/login
+
+Verify platform credentials and start MFA challenge
+
+2
+
+POST
+
+/platform/auth/mfa/verify
+
+Verify MFA and issue platform session credentials
+
+3
+
+POST
+
+/platform/auth/refresh
+
+Rotate platform refresh session
+
+4
+
+POST
+
+/platform/auth/logout
+
+Revoke platform refresh session
+
+5
+
+GET
+
+/platform/auth/me
+
+Return authenticated platform staff identity/role
+
+6
+
+GET
+
+/platform/dashboard/summary
+
+Return cross-society counts and platform operational summary
+
+7
+
+POST
+
+/platform/societies
+
+Create society, normalized structure, and founding-Admin invitation transactionally
+
+8
+
+GET
+
+/platform/societies
+
+List societies with lifecycle/admin/setup status
+
+9
+
+GET
+
+/platform/societies/:societyId
+
+View one society profile/structure/status
+
+10
+
+POST
+
+/platform/societies/:societyId/admins
+
+Assign/invite a founding or additional Society Admin
+
+11
+
+PATCH
+
+/platform/societies/:societyId/admins/:membershipId
+
+Replace/deactivate a Society Admin under locked rules
+
+12
+
+POST
+
+/platform/societies/:societyId/suspend
+
+Suspend society with required reason and revoke tenant sessions
+
+13
+
+POST
+
+/platform/societies/:societyId/reactivate
+
+Reactivate a suspended society
+
+14
+
+GET
+
+/platform/societies/:societyId/members
+
+Read society member identity/role/status records
+
+15
+
+GET
+
+/platform/societies/:societyId/finance
+
+Read invoices, dues, payment status, ledger and audit history without mutation
+
+16
+
+GET
+
+/platform/societies/:societyId/operations
+
+Read notices/polls results, complaints, amenities, tenancy and move-pass records
+
+17
+
+GET
+
+/platform/societies/:societyId/activity
+
+Read guest/gate activity and delivery/job status allowed by policy
+
+18
+
+GET
+
+/platform/staff
+
+List MySociety platform staff
+
+19
+
+POST
+
+/platform/staff/invite
+
+Invite platform staff with a permitted platform role
+
+20
+
+PATCH
+
+/platform/staff/:staffId/status
+
+Activate/deactivate platform staff; self/last-owner lockouts rejected
+
+21
+
+GET
+
+/platform/audit-logs
+
+Query immutable platform audit history
+
+These 21 endpoints are additional to the previous tenant inventory. Request/response validators must be specified in the implementation contract before coding; clients may not invent fields.
+
+Society creation and founding-Admin transaction
+
+POST /platform/societies accepts the documented society address/layout/normalized structure plus founding Admin contact data. The service must:
+
+create societies with SETUP_PENDING status;
+
+create Blocks/Wings/Units under the same tenant transaction;
+
+create a one-time society_admin_invites token hash with expiry; and
+
+commit only when the entire provisioning state is valid.
+
+On invitation acceptance, the backend verifies the token, securely creates or links the users identity, creates an approved society_members(role=admin, unit_id=NULL) membership, records status history/audit, marks the invitation consumed, and transitions the society to ACTIVE. Plaintext temporary passwords and raw invitation tokens are never stored.
+
+Authorization and data boundaries
+
+Platform cross-society endpoints are read-only except society lifecycle/Admin assignment/platform staff operations.
+
+Platform APIs do not permit notices/polls/votes, complaints, ledger/invoice/payment changes, guest/QR/gate operations, amenities, move-pass decisions, SOS changes, or Resident/Guard onboarding.
+
+Payment status remains authoritative only through the existing verified payment workflow; platform staff cannot manually mark a payment paid.
+
+Private chat content and unrestricted personal-data export are excluded.
+
+Every platform mutation and security-relevant access writes platform_audit_logs. Audit writes participate in the same transaction as the mutation when possible.
+
+Required errors and regression gates
+
+Required codes include PLATFORM_MFA_REQUIRED, PLATFORM_MFA_INVALID, PLATFORM_TOKEN_NOT_ALLOWED, TENANT_TOKEN_NOT_ALLOWED, PLATFORM_ROLE_FORBIDDEN, SOCIETY_SETUP_PENDING, SOCIETY_SUSPENDED, SOCIETY_ALREADY_ACTIVE, FOUNDING_ADMIN_INVITE_EXPIRED, FOUNDING_ADMIN_INVITE_USED, LAST_PLATFORM_OWNER_REQUIRED, and normal 409 concurrency errors.
+
+The new regression suite must cover platform auth/MFA/rotation, token-domain separation, transactional provisioning/rollback, invite single-use/expiry, tenant isolation, cross-society read scope, prohibited tenant mutations, suspension/session revocation, reactivation, immutable audit, staff role boundaries, and preservation of every existing tenant regression.
+
 Approved Technical Amendment — Society Structure Module (2026-07-26)
 
 This amendment supersedes older flat-string and JSONB-only structure contracts. The documented API inventory changes from 74 to 84 APIs, and the domain-table inventory changes from 26 to 29 core tables. The already-approved auth_sessions infrastructure table remains unchanged, so the implemented PostgreSQL schema contains 30 physical tables after this amendment.
@@ -402,19 +646,19 @@ society_members, users
 
 society
 
-Create Society (Onboarding)
+Legacy Create Society (disabled after platform migration)
 
 POST
 
 /society
 
-New admin sets up society (address, structure)
+Superseded by POST /platform/societies; tenant Admin requests are rejected
 
 Yes
 
-Admin
+None
 
-societies, society_members
+societies
 
 4
 
@@ -1746,7 +1990,7 @@ Authorization: Any authenticated user without a finalized role/society context y
 
 Request Body: Role selection (admin | resident | guard) — exact field name not specified in the provided documentation.
 
-Business Logic: If admin/secretary is chosen and the user is new, the flow branches to new-society setup; if resident is chosen, flow branches to onboarding/resident-request; if guard is chosen, flow branches to onboarding/guard-request (PRD.md Section 4; RULES.md Section 2).
+Business Logic: Admin selection is valid only for an existing approved Admin membership created through platform-issued invitation activation. It never branches to tenant society creation. Resident selection branches to onboarding/resident-request; Guard selection branches to onboarding/guard-request.
 
 Database Operations: Read/write society_members (initial pending row context), users.
 
@@ -1754,21 +1998,17 @@ Response / Errors / Constraints / Edge Cases: Not specified in the provided docu
 
 4.2 society
 
-POST /society
+POST /society (legacy tenant route)
 
-Purpose: New admin/secretary sets up a new society — address, structure, etc. — generating the society's settings (PRD.md Section 4A).
+Purpose: Compatibility-only route after migration; it must not create a society.
 
 Authentication: Required.
 
-Authorization: Admin (new-society-setup path only).
+Authorization: No tenant role is authorized; return a stable forbidden/deprecated error that directs clients to the Platform Super Admin provisioning workflow.
 
-Request Body: Address (address_line1, address_line2, city, state, pincode), required layoutType, optional compatibility/settings structure_config, default_language, optional Blocks/Wings, and a required non-empty Unit list.
+Request Body / Validation: Do not process creation input after migration.
 
-Validation: pincode must match ^[0-9]{6}$; layoutType must be ROW_HOUSE | BUILDING | MIXED; every Unit must satisfy its placement rule. structure_config, when retained for compatibility/settings, must be a JSON object and is not the normalized structure source.
-
-Business Logic: Generates the society's settings from the provided details (PRD.md Section 4A). The founding admin's society_members row is created as part of this flow (Database Design §4.1 note — society has no created_by; the founding admin is captured via the first society_members row).
-
-Database Operations: Insert societies; insert society_members (role=admin, status=approved). Transaction required (multi-table write, per RULES.md Section 5).
+Business Logic / Database Operations: No writes. Platform Super Admin uses POST /api/v1/platform/societies; the approved control-plane contract and founding-Admin activation transaction are defined in the amendment above.
 
 Response / Errors: Not specified in the provided documentation beyond the general error shape { error: { code, message } }.
 
@@ -1884,7 +2124,9 @@ Rejected requests remain visible in history (Database Design §1.6 edge case)
 
 4.4 user-management
 
-POST /users/invite — Admin invites a new user (PRD.md Section 4A.I). Inserts invites (role: resident|guard, token, expires_at, status=sent). FK society_id, invited_by.GET /users/members — Admin views the roster. Reads society_members joined with users.POST /users/invite/:inviteId/revoke — Admin revokes an invite. Updates invites.status to revoked.
+POST /users/invite — Admin invites a new user (PRD.md Section 4A.I). Inserts invites (role: resident|guard, token, expires_at, status=sent). FK society_id, invited_by.
+GET /users/members — Admin views the roster. Reads society_members joined with users.
+POST /users/invite/:inviteId/revoke — Admin revokes an invite. Updates invites.status to revoked.
 
 4.5 financial-ledger
 
@@ -1894,21 +2136,34 @@ Purpose: Admin/secretary adds a new expense or income entry with description or 
 
 Authorization: Admin only — resident has no access (Database Design §10.1 permission matrix).
 
-Request Body: type (income|expense), category, amount, description, entry_date, optional attachment.
+Level 4.8A Request Body: type (income|expense), category, amount, description, entry_date.
 
 Validation: amount > 0 (CHECK constraint, Database Design §4.8).
 
 Business Logic: For every new entry, the resident is notified with the description (PRD.md Section 4A.II) — this notification is queued via BullMQ, never sent synchronously (RULES.md Section 5).
 
-Database Operations: Insert financial_ledger_entries; insert attachments if a receipt is attached (polymorphic owner_type=ledger_entry).
+Database Operations (Level 4.8A): Insert financial_ledger_entries and an immutable audit_logs creation record in one transaction.
+
+Optional Receipt Attachment (Level 4.8B): Product decision dated 2026-07-28: receipt/bill attachment is optional and accepts JPG, PNG, or PDF up to 5 MiB by default. The backend creates a five-minute presigned PUT URL for private S3-compatible storage, verifies Content-Type and Content-Length with HeadObject, then confirms the attachments row. Database metadata is storage_key, original_file_name, mime_type, size_bytes, created_at, and nullable deleted_at; file bytes are never stored in PostgreSQL or on local production disk.
+
+Level 4.8B APIs: POST /finance/ledger/:entryId/attachments/upload-url, POST /finance/ledger/:entryId/attachments/confirm, GET /finance/ledger/:entryId/attachments/:attachmentId/download-url, and DELETE /finance/ledger/:entryId/attachments/:attachmentId. All are Admin-only and tenant-scoped from the verified Access Token.
+
+Attachment Audit and Privacy: Attachment confirm/delete appends immutable audit_logs records. Downloads use short-lived signed URLs. The ledger notification payload uses the MySociety company logo and a ledger-detail deep link; private receipt images are not exposed in lock-screen notification payloads.
 
 Errors: ValidationError if amount <= 0.
 
-GET /finance/ledger / GET /finance/ledger/:entryId — Admin-only read access; residents are notified of entries but the ledger itself is admin-only per PRD ("This feature shows all the financial details to the admin/secretary only").PATCH /finance/ledger/:entryId — Admin edits an entry.DELETE /finance/ledger/:entryId — Soft delete only (deleted_at), per Database Design §10.5.
+GET /finance/ledger / GET /finance/ledger/:entryId — Admin-only read access; residents are notified of entries but the ledger itself is admin-only per PRD ("This feature shows all the financial details to the admin/secretary only").
+PATCH /finance/ledger/:entryId — Admin edits an entry; the previous and new values are appended to audit_logs without overwriting prior audit records.
+DELETE /finance/ledger/:entryId — Soft delete only (deleted_at), per Database Design §10.5; the deletion is appended to audit_logs.
+
+Maker-checker status: Product decision dated 2026-07-28: maker-checker is deferred from the MVP Level 4.8A implementation because the current schema and API inventory do not define approval status, approver, approve/reject endpoints, or single-Admin fallback fields. Level 4.8A remains Admin-only CRUD with immutable audit history. A future schema/API decision must enforce that a maker cannot approve their own entry, rejection requires a reason, and single-Admin societies can disable or auto-approve the workflow.
 
 4.6 complaints
 
-POST /complaints — Resident raises a new complaint (PRD.md Section 4-Resident.VI). Inserts complaints (status=open) and a corresponding complaint_status_history row (creation entry).GET /complaints — Admin sees all complaints; resident sees all complaints per PRD ("all the complaints in the society"), plus can raise new ones. Roles allowed: Admin, Resident.GET /complaints/:complaintId — Includes complaint_status_history for the "solved / in process" trail (PRD.md Section 4A.III).PATCH /complaints/:complaintId/status
+POST /complaints — Resident raises a new complaint (PRD.md Section 4-Resident.VI). Inserts complaints (status=open) and a corresponding complaint_status_history row (creation entry).
+GET /complaints — Admin sees all complaints; resident sees all complaints per PRD ("all the complaints in the society"), plus can raise new ones. Roles allowed: Admin, Resident.
+GET /complaints/:complaintId — Includes complaint_status_history for the "solved / in process" trail (PRD.md Section 4A.III).
+PATCH /complaints/:complaintId/status
 
 Authorization: Admin only (constraint: only admin changes status — Database Design §10.1).
 
@@ -1934,7 +2189,9 @@ Database Operations: Insert notices; insert poll_options (if poll); insert attac
 
 Notification: Pushed to the resident app on creation (PRD.md Section 4A.IV) — queued via BullMQ.
 
-GET /notices / GET /notices/:noticeId — View feed / detail with results and view/response tracking ("how many resident seen them" — PRD.md Section 4A.IV; Database Design §1.4).POST /notices/:noticeId/view — Records a notice_views row; Composite UNIQUE (notice_id,society_member_id) means only the first view is recorded (Database Design §4.17).POST /notices/:noticeId/vote
+GET /notices / GET /notices/:noticeId — View feed / detail with results and view/response tracking ("how many resident seen them" — PRD.md Section 4A.IV; Database Design §1.4).
+POST /notices/:noticeId/view — Records a notice_views row; Composite UNIQUE (notice_id,society_member_id) means only the first view is recorded (Database Design §4.17).
+POST /notices/:noticeId/vote
 
 Authorization: Resident only.
 
@@ -1944,7 +2201,9 @@ Database Operations: Insert poll_votes (FK poll_option_id, society_member_id).
 
 4.8 chat
 
-GET /chat/channels — Two channel types exist per society: community (all members) and admin_broadcast (admin posts, all others read-only) — Composite UNIQUE (society_id,channel_type) guarantees exactly one of each (Database Design §4.18).GET /chat/channels/:channelId/messages — Channel members only.POST /chat/channels/:channelId/messages
+GET /chat/channels — Two channel types exist per society: community (all members) and admin_broadcast (admin posts, all others read-only) — Composite UNIQUE (society_id,channel_type) guarantees exactly one of each (Database Design §4.18).
+GET /chat/channels/:channelId/messages — Channel members only.
+POST /chat/channels/:channelId/messages
 
 Authorization: Community channel — any member. Admin-broadcast channel — admin only (RULES.md Section 3: "a chat where only admin/secretary can message and all other member were joined").
 
@@ -1978,7 +2237,9 @@ GET /invoices / GET /invoices/:invoiceId — Admin sees all; resident sees only 
 
 4.11 sos
 
-POST /sos — Resident or guard triggers an SOS alert (PRD.md Sections 4A.VIII, 4-Resident.IV, 4-Guard.VI). Inserts sos_alerts (status=active). Never deleted (safety audit record — Database Design §4.23). One-tap SOS panic button simultaneously sounds an alarm on the Guard dashboard, alerts the Admin, and notifies emergency family contacts (PRD.md Section 4-Resident IV).GET /sos — Admin/guard view active or resolved alerts (Database Design §10.1: Guard can "read/acknowledge"; Admin can "read/resolve all").PATCH /sos/:alertId — Acknowledge/resolve; sets resolved_by, resolved_at.
+POST /sos — Resident or guard triggers an SOS alert (PRD.md Sections 4A.VIII, 4-Resident.IV, 4-Guard.VI). Inserts sos_alerts (status=active). Never deleted (safety audit record — Database Design §4.23). One-tap SOS panic button simultaneously sounds an alarm on the Guard dashboard, alerts the Admin, and notifies emergency family contacts (PRD.md Section 4-Resident IV).
+GET /sos — Admin/guard view active or resolved alerts (Database Design §10.1: Guard can "read/acknowledge"; Admin can "read/resolve all").
+PATCH /sos/:alertId — Acknowledge/resolve; sets resolved_by, resolved_at.
 
 POST /sos/broadcast
 
@@ -2110,11 +2371,16 @@ Constraints: Unique qr_token for O(1) scan validation lookup (Database Design §
 
 New module required by PRD.md Section 4-Resident Landlord X/XI and Section 4-Resident Tenant XII. No Database Design/Backend Architecture update accompanied this PRD revision — table names, exact field lists, and DB-level constraints for this module are not specified in the provided documentation; only the business behavior below is drawn directly from PRD.md/RULES.md.
 
-POST /tenancy/link — Landlord links a registered Tenant to their flat; views tenant basic contact info and lease duration (PRD.md Section 4-Resident Landlord X).PATCH /tenancy/link/:linkId/terminate
+POST /tenancy/link — Landlord links a registered Tenant to their flat; views tenant basic contact info and lease duration (PRD.md Section 4-Resident Landlord X).
+PATCH /tenancy/link/:linkId/terminate
 
 Purpose: Tenant unlinking and lease termination.
 
-Business Rule: This is a stateful transition — requires an effective date, explicit landlord approval, authenticated action logging, and preservation of historical tenant linkage records (PRD.md Section 4-Resident Landlord X). The prior link record must not be deleted, only superseded/marked terminated, so history is preserved.POST /tenancy/rental-onboarding — Tenant's dedicated setup workflow: inputs basic tenancy details, links profile to the Landlord's account for rapid verification and immediate access; no legal document uploading required (PRD.md Section 4-Resident Tenant XII; PRD.md removed-uploads note; RULES.md Section 2, Section 6, Section 9).POST /tenancy/noc-vault — Landlord's secure storage for property deeds, society share certificates, tax receipts (PRD.md Section 4-Resident Landlord XI).GET /tenancy/noc-vault — Landlord views/downloads vault contents. Business Rule: All downloads and vault accesses are audited (PRD.md Section 4-Resident Landlord XI).POST /tenancy/noc-vault/:documentId/approve
+Business Rule: This is a stateful transition — requires an effective date, explicit landlord approval, authenticated action logging, and preservation of historical tenant linkage records (PRD.md Section 4-Resident Landlord X). The prior link record must not be deleted, only superseded/marked terminated, so history is preserved.
+POST /tenancy/rental-onboarding — Tenant's dedicated setup workflow: inputs basic tenancy details, links profile to the Landlord's account for rapid verification and immediate access; no legal document uploading required (PRD.md Section 4-Resident Tenant XII; PRD.md removed-uploads note; RULES.md Section 2, Section 6, Section 9).
+POST /tenancy/noc-vault — Landlord's secure storage for property deeds, society share certificates, tax receipts (PRD.md Section 4-Resident Landlord XI).
+GET /tenancy/noc-vault — Landlord views/downloads vault contents. Business Rule: All downloads and vault accesses are audited (PRD.md Section 4-Resident Landlord XI).
+POST /tenancy/noc-vault/:documentId/approve
 
 Purpose: Remote NOC approvals and Move-Out Gate Pass co-signing.
 
@@ -2128,11 +2394,14 @@ POST /move-pass
 
 Purpose: Owner-Resident or Tenant-Resident requests a digital Gate Pass for packer-and-mover trucks by specifying the date, moving company details, and vehicle number (PRD.md Sections 4A.X, 4-Resident Tenant XIII).
 
-Business Rule: No tenant or owner can move large furniture out of the premises without clearing pending maintenance dues and obtaining a digital No Objection Certificate (NOC) (PRD.md Section 4A.X).GET /move-pass / GET /move-pass/:passId — Requester views own requests/status; Admin (and Landlord, for tenant move-out approval) views all relevant requests.PATCH /move-pass/:passId/decision
+Business Rule: No tenant or owner can move large furniture out of the premises without clearing pending maintenance dues and obtaining a digital No Objection Certificate (NOC) (PRD.md Section 4A.X).
+GET /move-pass / GET /move-pass/:passId — Requester views own requests/status; Admin (and Landlord, for tenant move-out approval) views all relevant requests.
+PATCH /move-pass/:passId/decision
 
 Purpose: Admin reviews and approves the digital Gate Pass, issuing the NOC; Landlord approves tenant move-out specifically (PRD.md Section 4 Resident Sub-Role Matrix — "Allowed (approve tenant move-out)").
 
-Business Logic: Once approved, a QR code is generated for the moving truck (PRD.md Section 4-Resident Tenant XIII).POST /move-pass/scan
+Business Logic: Once approved, a QR code is generated for the moving truck (PRD.md Section 4-Resident Tenant XIII).
+POST /move-pass/scan
 
 Purpose: Guard's dedicated scanner mode to verify shifting vehicles — scans the tenant/owner's Move-In/Out Gate Pass QR and clearly indicates whether the Admin NOC is Approved, preventing unauthorized shifting or property damage (PRD.md Section 4-Guard V).
 
@@ -2140,13 +2409,17 @@ Purpose: Guard's dedicated scanner mode to verify shifting vehicles — scans th
 
 New module required by PRD.md Section 4A.XI. Database schema for this module is not specified in the provided documentation.
 
-POST /amenities — Admin creates bookable society assets (Clubhouse, Guest Rooms, Party Lawn, Tennis Courts); defines hourly/daily rental rates, cleaning deposits, and usage rules (PRD.md Section 4A.XI).GET /amenities — View amenities and their rates/rules.POST /amenities/:amenityId/bookings
+POST /amenities — Admin creates bookable society assets (Clubhouse, Guest Rooms, Party Lawn, Tennis Courts); defines hourly/daily rental rates, cleaning deposits, and usage rules (PRD.md Section 4A.XI).
+GET /amenities — View amenities and their rates/rules.
+POST /amenities/:amenityId/bookings
 
-Authorization: Owner-Resident and Tenant-Resident only — Non-Resident Owner (Landlord) is explicitly "Not eligible" per the PRD's Resident Sub-Role Dashboard Matrix (PRD.md Section 4).GET /amenities/:amenityId/bookings / GET /amenities/bookings/:bookingId — View own bookings; Admin views all.
+Authorization: Owner-Resident and Tenant-Resident only — Non-Resident Owner (Landlord) is explicitly "Not eligible" per the PRD's Resident Sub-Role Dashboard Matrix (PRD.md Section 4).
+GET /amenities/:amenityId/bookings / GET /amenities/bookings/:bookingId — View own bookings; Admin views all.
 
 4.16 notifications
 
-GET /notifications — Notification hub; tapping/opening one deep-links to its relevant page (PRD.md Sections 4-Resident.I, 4-Guard.I). Composite index (society_member_id, read_at, created_at) for "unread first, newest first" (Database Design §12).PATCH /notifications/:notificationId/read — Recipient marks as read (read_at).
+GET /notifications — Notification hub; tapping/opening one deep-links to its relevant page (PRD.md Sections 4-Resident.I, 4-Guard.I). Composite index (society_member_id, read_at, created_at) for "unread first, newest first" (Database Design §12).
+PATCH /notifications/:notificationId/read — Recipient marks as read (read_at).
 
 4.17 emergency-directory
 
@@ -2750,11 +3023,11 @@ society_members
 
 No
 
-Create Society
+Create Society (POST /platform/societies)
 
-societies
+—
 
-societies, society_members
+societies, structure tables, society_admin_invites, society_status_history, platform_audit_logs
 
 —
 
@@ -3416,7 +3689,7 @@ How should "invoice for a specific user" (ad-hoc, PRD.md Section 4A.VII) coexist
 
 Should the two "recommended but not yet applied" denormalized columns (vehicles.society_id, poll_votes.notice_id) be added before Phase 1 migrations are written, given they change how plate-uniqueness and poll-voting integrity are enforced?
 
-What are the actual file upload limits/allowed types for attachments (receipts, notice documents)?
+Partially resolved for ledger receipts: JPG, PNG, and PDF are allowed and the receipt is optional. Maximum file size, exact attachment metadata columns, and the S3-compatible provider remain open before Level 4.8B.
 
 What is the required uniform success-response envelope shape, to sit alongside the already-specified error shape?
 
@@ -3430,6 +3703,8 @@ Does the Guard's campus-wide/block-specific SOS broadcast reuse sos_alerts, and 
 
 Does the Universal QR Access Scanner's Amenity Booking pass validation reuse the guests.qr_token signed-token mechanism, or does amenity-rental need its own QR/token scheme?
 
+Resolved for MVP: financial-ledger maker-checker is deferred from Level 4.8A until approval fields and approve/reject APIs are specified. Level 4.8A uses Admin-only CRUD plus immutable audit logs.
+
 20. Traceability Matrix
 
 Requirement (PRD/RULES)
@@ -3442,15 +3717,15 @@ Business Rule(s)
 
 Constraint(s)
 
-3 roles, 3 dashboards (PRD §4)
+3 tenant roles, 3 tenant dashboards (PRD §4)
 
-Select Role, Create Society, onboarding-requests APIs
+Select Role, Admin invitation activation, onboarding-requests APIs
 
-society_members, societies
+society_members, societies, society_admin_invites
 
-Role determines dashboard/features
+Role determines dashboard/features; platform staff authenticate separately
 
-role ENUM check
+role ENUM check; platform token audience
 
 Admin invites/approves users (PRD §4A.I)
 
@@ -3466,9 +3741,9 @@ Financial ledger, admin-only, notifies residents (PRD §4A.II)
 
 Create/List/Get/Update/Delete Ledger Entry
 
-financial_ledger_entries, attachments, notifications
+Level 4.8A: financial_ledger_entries, audit_logs; Level 4.8B: attachments; future notification persistence: notifications
 
-Admin-only CRUD; auto-notify on new entry
+Admin-only CRUD; immutable audit records; auto-notify on new entry; maker-checker deferred from MVP
 
 amount > 0 CHECK
 
@@ -3684,13 +3959,13 @@ Not specified in the provided documentation
 
 Financial ledger maker-checker + bank-account admin split (PRD.md §4A.II; RULES §3)
 
-Create/Update Ledger Entry
+Level 4.8A Create/Update Ledger Entry; future approval APIs not yet specified
 
 financial_ledger_entries, audit_logs
 
-Least-privilege roles; immutable audit history; versioned corrections
+MVP uses Admin-only CRUD + immutable audit history; maker-checker deferred by product decision dated 2026-07-28
 
-Not specified in the provided documentation
+Approval fields/endpoints not specified; future schema/API decision required
 
 Gate Activity Monitor — guard scope + 90-day retention (PRD.md §4A.VI, §4-Guard.III; RULES §3, §9)
 

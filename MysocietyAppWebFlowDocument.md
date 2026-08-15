@@ -1,5 +1,57 @@
 MySociety — User Flow & Navigation Document
 
+Approved Flow Amendment — MySociety Platform Super Admin (2026-08-14)
+
+This amendment creates a separate web-only top-level route tree for the internal MySociety team. It does not add Platform Super Admin to the Admin/Resident/Guard membership picker and does not merge platform screens into a Society Admin dashboard.
+
+Platform route tree
+
+/platform-admin/login
+/platform-admin/mfa
+/platform-admin/dashboard
+/platform-admin/societies
+/platform-admin/societies/:societyId
+/platform-admin/staff
+/platform-admin/audit-logs
+
+Society provisioning and handover journey
+
+Platform staff signs in and completes MFA.
+
+Platform Super Admin selects Create Society.
+
+The flow captures address and ROW_HOUSE | BUILDING | MIXED structure using the existing normalized structure builder.
+
+Platform Super Admin enters the founding Society Admin's verified phone/contact details.
+
+Review screen shows society, complete structure, founding Admin, and the responsibilities that will transfer after activation.
+
+Submission creates the society, structure, and one-time Admin activation invitation transactionally.
+
+Platform panel shows SETUP_PENDING until the founding Admin activates.
+
+Founding Admin opens the expiring invitation, verifies identity, sets credentials where needed, and activates the Admin membership.
+
+Society becomes ACTIVE; the Society Admin enters the existing Admin dashboard and manages Residents/Guards/daily operations.
+
+Platform society detail navigation
+
+The society detail screen may display read-only tabs for Overview/Structure, Society Admins, Members, Finance, Operations, Activity, and Audit. Cross-society cache/state must be partitioned by target society and cleared when the operator changes target context.
+
+Allowed primary actions are limited to: assign/replace/deactivate Society Admin, suspend, reactivate, archive, and return to society list. All destructive-looking lifecycle actions require reason/confirmation and show their effect on tenant access.
+
+Explicitly absent actions
+
+No platform screen exposes buttons to add/approve Residents/Guards, create notices/polls, vote, mutate complaints/finance/payments, approve guests, scan QR, record gate activity, manage bookings/move passes, or trigger/close SOS. Private chat content, passwords/tokens/OTPs/secrets, and unrestricted personal-data export are not displayed.
+
+Society Admin navigation change
+
+The existing normal Admin onboarding step Create Society is removed. A Society Admin reaches the Admin dashboard only through a Platform Super Admin-issued founding/additional Admin activation invitation. After activation, the existing Resident/Guard invite and approval flows remain unchanged.
+
+Required states
+
+Platform screens design loading, empty, validation, MFA challenge/expiry, 401, 403, 404, 409, 429, 503, offline/retry, setup-pending, active, suspended, archived, invitation-expired/used, and mutation confirmation states. Suspending a society returns affected users to a clear unavailable/contact-support experience; reactivation requires users to log in again.
+
 Approved Flow Amendment — Flexible Society Layout (2026-07-26)
 
 This flow supersedes older flat-only and free-text flat-number steps.
@@ -90,13 +142,13 @@ Login: User authenticates (POST /auth/login). After login, every user is asked t
 
 Admin/Secretary (new):
 
-Selects Admin/Secretary role.
+Opens the expiring activation invitation issued by the Platform Super Admin.
 
-Prompted for society creation: Address, Structural Layout (Wings/Blocks/Flat numbers).
+Verifies identity and sets credentials; no plaintext temporary password is used.
 
-Submission generates the society's backend architecture/settings.
+The backend creates/links the approved Admin membership and activates the provisioned society atomically.
 
-Lands on the Admin Dashboard.
+Signs in through the tenant login flow, selects the assigned Admin membership, and lands on the Admin Dashboard.
 
 Resident:
 
@@ -134,7 +186,7 @@ Landlord-side linkage: Non-Resident Owner (Landlord) links a registered Tenant t
 
 5.1 Admin
 
-Login → Select Role (Admin) → (new) Create Society → Admin Dashboard.
+Platform invitation activation → Login → Select assigned Admin membership → Admin Dashboard.
 
 From the Admin Dashboard, single-tap primary action buttons lead into each module:
 
@@ -442,7 +494,7 @@ Notification list screen
 
 7. Screen-to-Screen Navigation Flow
 
-Admin: Login → Select Role → Create Society (new) → Admin Dashboard → [User & Tenancy Approval Engine | Financial Ledger | Complaints | Notice Board | Community Hub | Gate Activity Monitor | Billing & Invoices | Emergency & SOS Admin | Payment Edit & Audit Trail | Move-In/Move-Out Management | Amenity Rental Manager] → module detail/list screen → item detail screen (e.g., ledger entry detail, complaint detail with status history, notice/poll detail with results).
+Admin: Platform invitation activation → Login → Select assigned Admin membership → Admin Dashboard → [User & Tenancy Approval Engine | Financial Ledger | Complaints | Notice Board | Community Hub | Gate Activity Monitor | Billing & Invoices | Emergency & SOS Admin | Payment Edit & Audit Trail | Move-In/Move-Out Management | Amenity Rental Manager] → module detail/list screen → item detail screen (e.g., ledger entry detail, complaint detail with status history, notice/poll detail with results).
 
 Owner-Resident: Login → Select Role (Resident) → Society/Flat/Occupancy selection → Pending (awaiting Admin approval) → Resident Dashboard → [Notification Hub | Payment Portal | Household & Vehicle Directory | Emergency & SOS | Dues & Ledger History | Helpdesk & Complaints | Real-Time Visitor Popup | Pre-Approved Guest QR Generator | Community Chat | Notice/Poll feed | Amenity Rental booking | Move-In/Move-Out Gate Pass request].
 
@@ -482,11 +534,11 @@ Submission Result
 
 Society Creation
 
-Admin
+Platform Super Admin
 
-Address, Structural Layout (Wings/Blocks/Flat numbers)
+Address, layout type, Blocks/Buildings, optional Wings, Units, founding Admin identity
 
-Generates society's backend architecture/settings; Admin Dashboard access
+Transactionally provisions the society and sends a one-time founding-Admin activation invitation
 
 Resident Join Request
 
@@ -720,7 +772,7 @@ Duplicate-click submissions on the guest-approval popup are prevented — button
 
 16. Complete End-to-End User Journey
 
-Admin: Login → Select Role → Create Society → Admin Dashboard → Approve pending Resident/Guard requests → Manage Financial Ledger, Complaints, Notices/Polls, Community Hub, Gate Activity Monitor, Billing & Invoices, Emergency & SOS, Payment Corrections, Move-In/Move-Out NOC approvals, Amenity Rental setup.
+Admin: Activate Platform Super Admin invitation → Login → Select assigned Admin membership → Admin Dashboard → Approve pending Resident/Guard requests → Manage Financial Ledger, Complaints, Notices/Polls, Community Hub, Gate Activity Monitor, Billing & Invoices, Emergency & SOS, Payment Corrections, Move-In/Move-Out NOC approvals, Amenity Rental setup.
 
 Owner-Resident: Login → Select Role (Resident, Owner) → Await Admin approval → Dashboard → Pay bills via Payment Portal → Manage Household & Vehicle Directory → Approve/reject visitor popups → Pre-register guests → Vote in AGM/polls → Book amenities → Chat in Society Square → Request Move-In/Move-Out Gate Pass when shifting → Trigger SOS if needed.
 

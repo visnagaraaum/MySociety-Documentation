@@ -2,6 +2,64 @@ Here is the updated Product Requirement Document (PRD). All mandatory legal docu
 
 Product Requirement Document (PRD): [App Name]
 
+Approved Product Amendment — MySociety Platform Super Admin (2026-08-14)
+
+This amendment is approved source-of-truth and supersedes any wording that allows a normal Society Admin to create a new society or implies that MySociety platform staff are ordinary society members. The Platform Super Admin capability is approved for product/document design but remains not implemented until its backend migration, APIs, security tests, and separate web panel pass their release gates.
+
+Product ownership and role hierarchy
+
+Platform Super Admin represents the internal MySociety company/team and operates across societies.
+
+Society Admin, Resident, and Guard remain tenant roles inside one society. Their existing admin | resident | guard role enum is unchanged.
+
+Platform Super Admin is not stored as a society_members.role and does not select a society membership to authenticate.
+
+A Society Admin can operate only within their assigned society. Platform Super Admin can view approved operational records across all societies through separate platform APIs.
+
+Society provisioning and handover
+
+Only an authorized Platform Super Admin can create a society.
+
+The creation flow captures the society address, ROW_HOUSE | BUILDING | MIXED layout, normalized Blocks/Wings/Units, and the founding Society Admin's verified phone/contact details.
+
+Society creation, normalized structure creation, and founding-Admin invitation creation form one authoritative transaction. A partial society/structure/admin handover must not remain after failure.
+
+The founding Admin receives a one-time, expiring activation invitation. The system never sends or stores a plaintext temporary password.
+
+After the founding Admin completes activation, the Society Admin can invite, approve, reject, and manage Residents and Guards within that society using the existing tenant workflows.
+
+Creating, replacing, deactivating, or adding a Society Admin remains a Platform Super Admin responsibility. A Society Admin cannot grant the Society Admin role to another user.
+
+Platform Super Admin panel capabilities
+
+Platform dashboard with counts/status for all societies and platform operations.
+
+Create, list, inspect, suspend, reactivate, and archive societies.
+
+Assign, replace, or deactivate a Society Admin.
+
+Read cross-society operational records: society profile/structure; member identity, role, and status; invoices, dues, payment status, and financial/audit history; notices and poll results; complaints; amenities; tenancy and move-pass records; guest/gate activity; and delivery/job status where exposed by the backend.
+
+Manage MySociety platform staff according to platform roles and review immutable platform audit logs.
+
+Platform Super Admin prohibitions
+
+Platform Super Admin does not perform a Society Admin, Resident, or Guard's daily workflow. The panel must not allow Platform Super Admin to:
+
+invite or approve ordinary Residents/Guards after the society handover;
+
+create/edit society notices or polls, cast/alter votes, change complaints, create ledger entries or invoices, manually mark payments paid, approve guests, scan QR passes, create gate entry/exit records, approve amenity/move-pass requests, or trigger/close SOS incidents;
+
+impersonate a Society Admin, Resident, or Guard or silently use their identity;
+
+view plaintext passwords, password hashes, OTPs, JWTs, refresh tokens, raw QR tokens, cookies, provider secrets, payment credentials, or storage keys;
+
+hard-delete societies or immutable financial, payment, safety, gate, or audit records;
+
+read private chat content or export sensitive personal data by default. Any future exceptional support/legal access requires a separate approved, time-bound, reason-bound, audited workflow and is not part of this amendment.
+
+Cross-society access is read-only except for explicit platform-owned actions: society provisioning/lifecycle, Society Admin assignment, platform staff management, and platform configuration. Every platform action is attributable and audit-logged.
+
 Approved Product Amendment — Row Houses, Buildings, and Mixed Societies (2026-07-26)
 
 This section is approved source-of-truth and supersedes any older wording that models every residence only as a flat number or keeps the complete physical structure only in societies.structure_config.
@@ -20,7 +78,7 @@ Blocks/buildings and wings are optional structural parents; Units are mandatory 
 
 The display identifier remains user-friendly, such as House-12, A-101, or B-West-204, but residents and backend workflows reference the Unit by immutable unitId.
 
-Admin society setup must create the structure before resident approval. The setup flow is: Society → optional Blocks/Buildings → optional Wings → Units → first Admin membership.
+Platform Super Admin society provisioning must create the structure before resident approval. The setup flow is: Society → optional Blocks/Buildings → optional Wings → Units → founding-Admin invitation → first approved Admin membership on activation.
 
 Resident onboarding must select an existing Unit; manually entering an unverified flat/house string must not create access.
 
@@ -174,7 +232,7 @@ Minimal & Functional: Clean design language prioritizing immediate action over a
 
 Dynamic Role Routing: Upon initial login, users select their role:
 
-Admin/Secretary: Prompts for society creation (Address, Structural Layout: Wings/Blocks/Flat numbers) to generate the backend architecture.
+Admin/Secretary: Activates a Platform Super Admin-issued invitation, then enters the assigned society's Admin dashboard. A Society Admin cannot create another society.
 
 Resident: Prompts for society selection, flat number, and occupancy status (Owner vs. Tenant). The registration creates a pending resident request that must reference a valid invitation or a verified flat assignment within the selected society. Requests are not granted access until Admin verifies identity, ownership/tenancy linkage, and flat assignment, and approval depends on cross-checking self-entered data against existing society records, duplicate-flat prevention, and audit logging.
 

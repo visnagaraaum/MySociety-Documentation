@@ -1,5 +1,58 @@
 BackendArchitecture.md
 
+Approved Architecture Amendment — Platform Super Admin Security Domain (2026-08-14)
+
+This amendment adds a separate platform-control plane for the internal MySociety team while preserving the existing tenant data plane for Society Admin, Resident, and Guard.
+
+Trust-boundary architecture
+
+Platform Admin Web
+  → /api/v1/platform
+  → Platform Auth + MFA + Platform RBAC
+  → Platform Services
+  → Platform Tables + explicitly scoped tenant read models
+
+Tenant Web/Mobile
+  → /api/v1 tenant routes
+  → Selection/Access JWT + Membership/Tenant RBAC
+  → Existing Tenant Services
+  → society_id-scoped tenant tables
+
+Platform and tenant tokens use distinct token type/audience/signing configuration and are never interchangeable. Platform staff are not represented through society_members and existing member_role remains admin | resident | guard.
+
+New backend structure
+
+src/
+├── db/schema/platform.ts
+├── middleware/platform-auth.middleware.ts
+├── modules/platform-auth/
+├── modules/platform-dashboard/
+├── modules/platform-societies/
+├── modules/platform-staff/
+└── modules/platform-audit/
+
+All new modules preserve route → validate → service → respond, central typed errors, request IDs, Pino redaction, Drizzle parameterization, and transaction boundaries. /api/v1/platform has a dedicated web origin/CORS policy and stricter auth/rate-limit policy.
+
+Platform-owned writes and tenant reads
+
+Platform services own society provisioning/lifecycle, Society Admin assignment, platform staff, and platform audit.
+
+Cross-society operational reads use explicit platform query services and projection DTOs; they do not mount platform tokens onto existing tenant routes or spoof society_id/role.
+
+Read models exclude private chat bodies, authentication secrets, raw QR/token material, payment credentials, and unrestricted bulk personal-data export.
+
+Platform services cannot call tenant mutation services for notices/polls/votes, complaints, finance/payments, guest/QR/gate operations, amenities/move passes, SOS, or Resident/Guard onboarding.
+
+Provisioning lifecycle
+
+POST /api/v1/platform/societies creates the Society, normalized Blocks/Wings/Units, and hashed founding-Admin invitation inside one transaction. The society begins SETUP_PENDING, becomes ACTIVE when the invitation is consumed and the approved Admin membership exists, may transition ACTIVE ↔ SUSPENDED, and may transition to ARCHIVED. Hard delete is unavailable.
+
+Suspension revokes tenant refresh sessions and blocks membership selection/protected access. Reactivation does not revive revoked sessions. Platform lifecycle/audit writes use concurrency protection and immutable audit records.
+
+Operational deployment boundary
+
+Platform web configuration, CORS origin, token keys/secrets, MFA settings, cookie path, session TTL, and rate limits are separate environment variables validated at boot. Logs and analytics redact platform credentials/MFA/activation tokens in addition to existing tenant/payment secrets. This amendment is planned architecture until migrations, APIs, and security regressions pass.
+
 Approved Architecture Amendment — Flexible Society Structure (2026-07-26)
 
 This amendment adds normalized society structure without redesigning the working backend.
@@ -51,7 +104,9 @@ Structure deletion uses RESTRICT; the service returns conflict when dependent ro
 
 Cross-tenant structure access returns 403 before any mutation.
 
-Project: MySociety (formerly "IN-OUT") — Society Management SaaSSource documents: PRD.md, Rules.md, TRD.md, User Flow & Navigation DocumentStatus: Derived strictly from the four source documents. No feature, workflow, table, or technology has been invented. Wherever the source documents do not specify a detail, this document states: "Not specified in source documents."
+Project: MySociety (formerly "IN-OUT") — Society Management SaaS
+Source documents: PRD.md, Rules.md, TRD.md, User Flow & Navigation Document
+Status: Derived strictly from the four source documents. No feature, workflow, table, or technology has been invented. Wherever the source documents do not specify a detail, this document states: "Not specified in source documents."
 
 1. Document Objective
 
@@ -713,17 +768,17 @@ Authorization: /auth/login is public; /auth/select-role requires any authenticat
 
 9.2 society
 
-Purpose: Society creation (Admin onboarding) and society profile/settings viewing.
+Purpose: Tenant-scoped society profile/settings viewing; society creation belongs to the separate Platform Super Admin control plane.
 
-Routes: POST /society, GET /society/:societyId.
+Routes: GET /society/:societyId; legacy tenant POST /society is disabled after the platform migration.
 
-Database Tables: societies, society_members.
+Database Tables: societies, society_members; platform provisioning additionally uses normalized structure, society_admin_invites, lifecycle history, and platform audit tables.
 
-Request Flow: Insert societies + insert society_members (role=admin, status=approved) in one transaction (multi-table write).
+Request Flow: POST /platform/societies transactionally inserts the society, structure, lifecycle/audit rows, and hashed founding-Admin invitation. Invitation activation later creates/links the approved Admin membership.
 
 Validation: pincode matches ^[0-9]{6}$; structure_config must be a JSON object.
 
-Authorization: Create — Admin only. Read — Admin, Resident, Guard (own society only).
+Authorization: Create — Platform Super Admin only through /api/v1/platform. Read — Admin, Resident, Guard (own society only); Platform Super Admin uses audited read projections.
 
 9.3 onboarding-requests
 
@@ -1153,7 +1208,7 @@ Design Philosophy: Multi-tenant PostgreSQL — one society = one tenant scope. E
 
 Connection Pooling: Not specified in source documents beyond the general use of PostgreSQL via Drizzle.
 
-Transactions: Required for any operation writing to more than one table (Rules.md Section 5), explicitly including: approving a resident (status update + dashboard-access creation), logging a payment + updating dues, society creation (society + founding admin membership), notice/poll creation (notice + ≥2 poll options), invoice generation (invoice + line items), payment correction (audit record + synced receipt/dues state), and (by description, though exact tables are unspecified) Move Gate Pass approval and tenant unlink/termination.
+Transactions: Required for any operation writing to more than one table (Rules.md Section 5), explicitly including: approving a resident (status update + dashboard-access creation), logging a payment + updating dues, platform society provisioning (society + normalized structure + lifecycle/audit + founding-Admin invitation), founding-Admin activation (user/member + invite consumption + lifecycle/audit), notice/poll creation (notice + ≥2 poll options), invoice generation (invoice + line items), payment correction (audit record + synced receipt/dues state), and (by description, though exact tables are unspecified) Move Gate Pass approval and tenant unlink/termination.
 
 Indexes: Every table with society_id gets a B-tree index (every query is tenant-scoped first). See Section 19 for the full composite/covering index list.
 

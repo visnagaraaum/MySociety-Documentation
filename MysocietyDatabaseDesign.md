@@ -1,5 +1,87 @@
 Database Design
 
+Approved Schema Amendment — Platform Super Admin (2026-08-14)
+
+This amendment adds a platform-control schema that is separate from tenant membership. It adds five platform tables and extends societies; previous aggregate table-count statements are no longer authoritative for migration validation. The implementation migration must reconcile against the current Drizzle schema rather than delete/reshape tables to match an obsolete count.
+
+Enum additions
+
+platform_staff_role: platform_owner | platform_admin | platform_viewer
+
+platform_staff_status: invited | active | disabled
+
+society_lifecycle_status: SETUP_PENDING | ACTIVE | SUSPENDED | ARCHIVED
+
+society_admin_invite_status: pending | consumed | expired | revoked
+
+The existing tenant member_role remains exactly admin | resident | guard.
+
+Changed societies
+
+Add:
+
+Column
+
+Rule
+
+lifecycle_status
+
+Required enum; defaults to SETUP_PENDING for new platform-provisioned societies
+
+created_by_platform_staff_id
+
+Required FK to platform_staff.id for new societies
+
+activated_at
+
+Nullable timestamp; set when founding Admin activation completes
+
+suspended_at
+
+Nullable timestamp
+
+suspension_reason
+
+Nullable text; required by service when status becomes SUSPENDED
+
+archived_at
+
+Nullable timestamp
+
+Existing society rows are migration-backfilled to ACTIVE; existing working tenants must not be locked out. deleted_at is not used by the Platform Super Admin UI as a hard-delete mechanism.
+
+New table: platform_staff
+
+Stores MySociety team identities independently from tenant users/society_members: UUID id, normalized unique email/phone login identifier, password hash, role, status, MFA configuration/reference, invitation/activation timestamps, created/updated timestamps, and disabled timestamp. Plaintext credentials/MFA secrets/recovery codes are never selected or returned; recovery codes are hashed and provider-managed secrets encrypted where applicable.
+
+New table: platform_auth_sessions
+
+Stores hashed rotating refresh tokens for platform staff: UUID id, staff FK, refresh-token hash (unique), created/expiry/rotation/revocation timestamps, and security metadata required by policy. No society_id is present because this is a platform session. Tenant auth_sessions remains unchanged.
+
+New table: society_admin_invites
+
+Stores founding/additional Society Admin activation invitations issued by platform staff: UUID id, target society FK, invited phone/email, token hash (unique), status, expiry, consumed/revoked timestamps, creator platform-staff FK, and created timestamp. Raw tokens and temporary passwords are never stored. At most one active invitation for the same target society/contact is allowed.
+
+New table: society_status_history
+
+Immutable lifecycle history: UUID id, society FK, previous status, new status, platform-staff actor FK, required reason for suspend/archive, request ID, version/concurrency marker where used, and created timestamp. No row update/delete API exists.
+
+New table: platform_audit_logs
+
+Immutable platform audit: UUID id, actor staff FK (nullable only for documented system/security events), action, target type/id, optional target society FK, safe metadata JSON, request ID, IP/user-agent security metadata according to privacy policy, and created timestamp. Secrets/tokens/OTPs/QR/payment credentials are never logged. Index (created_at DESC), (actor_staff_id, created_at DESC), and (target_society_id, created_at DESC).
+
+Transaction and relationship rules
+
+Society + Blocks/Wings/Units + founding Admin invite are one transaction.
+
+Consuming an Admin invite atomically creates/links the user, creates approved society_members(role=admin, unit_id=NULL), consumes the invite, writes lifecycle/audit history, and activates the society.
+
+Suspension atomically updates lifecycle/history/audit and revokes all active tenant refresh sessions for the society.
+
+Platform tables without society_id are explicit exceptions to the tenant-business-table scoping rule. Platform queries targeting tenant data still require an explicit authorized target society and use read-only projection services.
+
+Platform staff cannot hard-delete societies or immutable platform/tenant audit, payment, safety, or gate records.
+
 Approved Schema Amendment — Normalized Society Structure (2026-07-26)
 
 This amendment is approved source-of-truth and supersedes the earlier decision to keep wings, blocks, and flats only in societies.structure_config. The domain-table count changes from 26 to 29. The already-approved auth_sessions infrastructure table remains unchanged, producing 30 physical PostgreSQL tables after the amendment.
@@ -132,7 +214,8 @@ Replace the old composite uniqueness with:
 
 partial UNIQUE (society_id, user_id, unit_id) where unit_id IS NOT NULL;
 
-partial UNIQUE (society_id, user_id, role) where unit_id IS NULL.This avoids PostgreSQL nullable-UNIQUE gaps for Admin/Guard memberships.
+partial UNIQUE (society_id, user_id, role) where unit_id IS NULL.
+This avoids PostgreSQL nullable-UNIQUE gaps for Admin/Guard memberships.
 
 Delete and migration rules
 
@@ -150,13 +233,17 @@ structure_config is retained during compatibility rollout and may be removed onl
 
 Existing Auth/session tables and token flows are unchanged.
 
-Project: MySociety (formerly "IN-OUH") — Society Management SaaSSource documents: PRD.md, TRD.md, Rules.md, AppWebFlow.md (User Flow & Navigation Document), BackendArchitecture.mdScope note: Every table, column, relationship, and constraint below is drawn directly from the five source documents. Where a document does not specify a detail, this document states: "Not specified in the provided project documents."
+Project: MySociety (formerly "IN-OUH") — Society Management SaaS
+Source documents: PRD.md, TRD.md, Rules.md, AppWebFlow.md (User Flow & Navigation Document), BackendArchitecture.md
+Scope note: Every table, column, relationship, and constraint below is drawn directly from the five source documents. Where a document does not specify a detail, this document states: "Not specified in the provided project documents."
 
 1. Database Overview
 
-Why PostgreSQL:The backend is explicitly documented as a multi-tenant system where every society is a tenant, scoped by a society_id column enforced on every business table and every query (Rules.md Section 5; TRD.md Section 9). PostgreSQL is the relational database named across all source documents (TRD.md Section 1; BackendArchitecture.md Section 2) to support this tenant-scoped relational model, along with UUID primary keys, foreign-key relationships, CHECK constraints, and composite unique constraints described throughout the TRD.
+Why PostgreSQL:
+The backend is explicitly documented as a multi-tenant system where every society is a tenant, scoped by a society_id column enforced on every business table and every query (Rules.md Section 5; TRD.md Section 9). PostgreSQL is the relational database named across all source documents (TRD.md Section 1; BackendArchitecture.md Section 2) to support this tenant-scoped relational model, along with UUID primary keys, foreign-key relationships, CHECK constraints, and composite unique constraints described throughout the TRD.
 
-Why Drizzle ORM:Drizzle ORM is the ORM named in the source documents for accessing PostgreSQL from the Node.js/Express backend (Rules.md Section 4; TRD.md Section 1). The documents specify that the query builder is used directly, with raw SQL reserved only for migrations or proven performance cases — never raw string concatenation, to avoid SQL injection (Rules.md Section 6). Database access via Drizzle is treated as owned inside each module's service layer; a distinct "repository" layer is not specified in the provided project documents.
+Why Drizzle ORM:
+Drizzle ORM is the ORM named in the source documents for accessing PostgreSQL from the Node.js/Express backend (Rules.md Section 4; TRD.md Section 1). The documents specify that the query builder is used directly, with raw SQL reserved only for migrations or proven performance cases — never raw string concatenation, to avoid SQL injection (Rules.md Section 6). Database access via Drizzle is treated as owned inside each module's service layer; a distinct "repository" layer is not specified in the provided project documents.
 
 Database Goals (as stated across the source documents):
 
@@ -176,7 +263,7 @@ Every table, column, and note below is derived from TRD.md Sections 2–17 (API 
 
 Societies
 
-Purpose: Stores each society (tenant) created during Admin onboarding — address and structural layout.
+Purpose: Stores each society (tenant) provisioned by Platform Super Admin — address, lifecycle, and structural layout.
 
 Column
 
@@ -1812,7 +1899,7 @@ In simple English:
 
 A Society is the top-level tenant. Everything else belongs to a society, directly or through a Society Member.
 
-A User becomes a Society Member once they select a role and are approved (or, for Admin, once they create the society).
+A User becomes a Society Member once they select a role and are approved. A founding Admin becomes an approved member only after consuming the Platform Super Admin-issued activation invitation.
 
 A Society Member (resident) owns Family Members, Vehicles, Guests (pre-registered QR entries), and can raise Complaints and be the recipient of Notifications.
 

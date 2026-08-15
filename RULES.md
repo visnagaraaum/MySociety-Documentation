@@ -1,5 +1,39 @@
 Project Rules — MySociety (Society Management SaaS)
 
+Approved Rule Amendment — Platform Super Admin Boundary (2026-08-14)
+
+These rules supersede conflicting wording that permits a tenant Society Admin to create societies or treats MySociety platform staff as a fourth society_members.role.
+
+Platform ownership: Only authenticated MySociety Platform Super Admin staff may create a society, provision its normalized structure, and assign/replace/deactivate its Society Admin.
+
+Tenant roles unchanged: society_members.role remains admin | resident | guard. Platform staff are never inserted into society_members merely to gain cross-society access.
+
+Handover boundary: Platform Super Admin creates the society and founding-Admin activation invitation. After activation, the Society Admin manages Residents, Guards, and all ordinary society workflows. A Society Admin cannot grant another user the Society Admin role.
+
+Separate authentication domain: Platform auth uses separate routes, token type/audience, refresh sessions, middleware, rate limits, and mandatory MFA. Platform tokens are rejected by tenant APIs; tenant tokens are rejected by platform APIs.
+
+Platform-table exception: The rule requiring society_id applies to every tenant business table. Platform-owned tables such as platform_staff, platform_auth_sessions, and platform_audit_logs intentionally have no tenant owner. A platform table that targets a society stores an explicit target society_id only for attribution/filtering.
+
+Cross-society visibility: Platform Super Admin may read approved operational records across societies through platform read APIs. Platform queries must never reuse a client-supplied tenant role or bypass services with raw database access.
+
+Allowed platform writes: Society creation/lifecycle, founding or replacement Society Admin assignment, platform staff management, and platform configuration only.
+
+Daily tenant writes prohibited: Platform Super Admin cannot perform notices/polls/votes, complaints, ledger/invoice/payment mutations, guest approvals, QR scans, gate operations, amenities, move-pass decisions, SOS actions, or ordinary Resident/Guard onboarding.
+
+No impersonation: Platform staff cannot silently log in or act as any Society Admin, Resident, or Guard. Future support impersonation/access requires a separate approved design; it is not implicitly authorized.
+
+Sensitive-data prohibition: No panel/API may reveal plaintext passwords, password hashes, OTPs, JWTs, refresh tokens, cookies, raw QR tokens, webhook/provider secrets, raw payment credentials, or storage keys.
+
+Privacy: Cross-society visibility does not include private chat content or unrestricted personal-data export by default. Exceptional legal/support access, if later approved, must be purpose-bound, time-bound, least-privilege, and audit-logged.
+
+Audit: Every platform login security event and every create/assign/suspend/reactivate/archive/staff mutation produces an immutable platform audit record with actor, action, target, reason where applicable, request ID, and timestamp.
+
+No hard delete: Platform Admin cannot hard-delete a society or immutable tenant/platform audit, financial, payment, safety, or gate records. Society lifecycle is SETUP_PENDING → ACTIVE ↔ SUSPENDED → ARCHIVED.
+
+Suspension enforcement: Suspending a society revokes its active tenant refresh sessions and blocks new tenant access. Reactivation never restores revoked sessions; users authenticate again.
+
+Current implementation status: This is an approved documentation amendment, not proof of implementation. Existing tenant behavior remains authoritative until the Platform Super Admin migration and regression suite pass.
+
 Approved Rule Amendment — Society Structure (2026-07-26)
 
 These rules supersede conflicting structure_config, flat-string, or flat-only wording elsewhere in this document.
@@ -162,7 +196,7 @@ Minimal & Functional: clean design language prioritizing immediate action over a
 
 Dynamic Role Routing: upon initial login, users select their role.
 
-Admin/Secretary (new): Prompted for society creation (Address, Structural Layout: Wings/Blocks/Flat numbers) to generate the backend architecture.
+Admin/Secretary (new): Activates a hashed, expiring, one-time invitation issued through the Platform Super Admin provisioning flow. The Admin does not create the society and cannot assign another Society Admin.
 
 Resident: Prompted for society selection, flat number, and occupancy status (Owner vs. Tenant).
 

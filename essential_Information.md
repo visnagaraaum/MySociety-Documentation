@@ -1,5 +1,53 @@
 Login-and-Onboarding-Data-Specification.md
 
+Approved Data Amendment — Platform Provisioning and Society Admin Handover (2026-08-14)
+
+This amendment removes normal Society Admin self-service society creation. Only authenticated Platform Super Admin staff may submit society setup data. Platform staff use a separate web authentication flow with mandatory MFA and never select a society membership.
+
+Platform authentication data
+
+Login input: normalized platform login identifier and password.
+
+MFA verification input: server-issued challenge identifier plus MFA verification value; raw MFA secrets/recovery codes are never returned.
+
+Successful session output: platform staff id, platform role/status, short-lived Platform Access Token, and secure web refresh-session cookie according to the platform auth contract.
+
+Platform tokens carry platform identity/role and token type/audience; they do not carry a tenant societyMemberId and are rejected by tenant APIs.
+
+Platform society creation input
+
+Existing society address, layoutType, Blocks, Wings, and Units fields remain authoritative.
+
+foundingAdmin: verified phone/contact data required for a one-time activation invitation.
+
+Client cannot provide lifecycle status, creator staff id, Admin membership status, token hash, activation timestamp, or audit fields; the server derives them.
+
+The service creates society + normalized structure + founding-Admin invite transactionally and returns safe identifiers plus SETUP_PENDING. It never returns an invitation token to an unauthorized listing/detail caller.
+
+Founding Society Admin activation
+
+Receive one-time expiring invitation out of band.
+
+Submit invitation token plus identity verification and password setup only when an account needs credentials.
+
+Backend verifies unused/unexpired token hash and target society.
+
+Backend creates/links users, creates approved society_members(role=admin, unit_id=NULL), consumes the invitation, activates the society, and records audit/history atomically.
+
+Admin then uses the existing phone/password → Selection JWT → verified membership → Access/Refresh flow and can manage Residents/Guards.
+
+Status responses
+
+SETUP_PENDING: founding Admin not activated; tenant dashboard unavailable.
+
+ACTIVE: normal tenant login/access allowed.
+
+SUSPENDED: tenant access and new membership selection blocked; active tenant sessions revoked.
+
+ARCHIVED: tenant access blocked and record retention preserved.
+
+Society Admin cannot create another society or assign another Society Admin. Platform Super Admin cannot use the tenant membership flow to impersonate an Admin/Resident/Guard.
+
 Approved Data Amendment — Structure and Unit Selection (2026-07-26)
 
 This amendment replaces flat-only onboarding and the use of a free-text unit_identifier as the resident-to-property relationship.
@@ -58,11 +106,15 @@ Phone Number and Password
 
 Server validates the stored password hash and issues a 5-minute Selection JWT
 
-|| Step 2: Role Select | All Users | Role Archetype Selection | Must be admin, resident, or guard<br> || Step 3: Onboarding | Admin / Secretary | Address, Layout, Default Language | Pincode must match ^[0-9]{6}$; Layout must be a JSON object
+|
+| Step 2: Role Select | All Users | Role Archetype Selection | Must be admin, resident, or guard<br> |
+| Step 3: Onboarding | Admin / Secretary | Address, Layout, Default Language | Pincode must match ^[0-9]{6}$; Layout must be a JSON object
 
-|| Step 3: Onboarding | Resident | Society Name, Resident Name, Flat Number, Occupancy Status, Tenancy Details | No mandatory legal document uploads (e.g., Lease/Police verification)
+|
+| Step 3: Onboarding | Resident | Society Name, Resident Name, Flat Number, Occupancy Status, Tenancy Details | No mandatory legal document uploads (e.g., Lease/Police verification)
 
-|| Step 3: Onboarding | Security Guard | Society Name, Assignment Gate | Must reference a verified gate assignment
+|
+| Step 3: Onboarding | Security Guard | Society Name, Assignment Gate | Must reference a verified gate assignment
 
 |
 

@@ -1,5 +1,45 @@
 MySociety Development Roadmap & Implementation Plan
 
+Approved Roadmap Amendment — Platform Super Admin Control Plane (2026-08-14)
+
+This amendment adds an implementation phase for the MySociety internal team. It is blocked until the current tenant regression runner teardown is fixed and the existing full suite establishes a clean baseline. The amendment is approved scope but not an implemented feature claim.
+
+Locked delivery sequence
+
+Baseline gate: Fix Activity Feed regression teardown; complete the current full tenant regression suite without changing business behavior.
+
+Schema migration: Add platform enums/tables and society lifecycle fields. Backfill existing societies to ACTIVE and prove no tenant lockout.
+
+Platform auth: Implement separate platform credentials, mandatory MFA, token audience/type, rotating refresh sessions, CORS/rate limits, logout, and platform RBAC.
+
+Provisioning: Implement transactional Society → Blocks → Wings → Units → founding Admin invitation flow.
+
+Admin activation: Implement single-use/expiring activation, user link/create, approved Admin membership, lifecycle transition, and audit.
+
+Platform society operations: Implement list/detail, Society Admin assignment/change, suspend/reactivate/archive, and read-only record projections.
+
+Platform staff/audit: Implement staff invitation/status rules and immutable audit search.
+
+Separate web panel: Build /platform-admin login/MFA/dashboard/society/staff/audit route tree. Do not merge it into the tenant Admin UI.
+
+Security regression: Prove platform/tenant token separation, cross-society visibility boundaries, prohibited tenant writes, session revocation, no impersonation, immutable audit, concurrency, and existing regression preservation.
+
+Contract/handover: Freeze OpenAPI/validators, update frontend handover, and mark the feature implemented only after all gates pass.
+
+Backend work packages
+
+Schema/migration: platform.ts, existing societies lifecycle fields, indexes/constraints/backfill.
+
+Middleware/config: platform auth/RBAC, distinct token configuration, MFA, stricter limits, platform web CORS/cookie policy, redaction.
+
+Modules: platform-auth, platform-dashboard, platform-societies, platform-staff, platform-audit.
+
+Tests: platform-admin-regression.ts plus master-runner inclusion and all existing tenant regressions.
+
+Scope boundary
+
+Platform Super Admin creates societies and assigns/replaces Society Admins; Society Admin manages Residents/Guards and daily society operations. Platform cross-society operational views are read-only. No platform impersonation, private-chat access, secret/token/OTP display, daily tenant mutation, payment-status override, or hard delete is implemented by this phase.
+
 Approved Roadmap Amendment — Row Houses and Buildings (2026-07-26)
 
 This amendment supersedes the old 26-table/74-API/JSONB-only structure sequence.
@@ -482,7 +522,8 @@ Review the diff against the module's block in Section 4A and against the API Inv
 
 Commit per the Git Workflow below, then move to the next module in the Section 5 order.
 
-Standard Completion Checklist (verify before leaving any module):✓ APIs match TRD2 §3 exactly · ✓ Zod validation covers every field in TRD2 §4/§7 · ✓ Database writes match DatabaseDesign2 §2/§6 · ✓ Authorization matches BackendArchitectures §8 role table · ✓ Errors use the typed classes → uniform JSON shape · ✓ pino logs include society ID, user ID, route (RULES2 §5) · ✓ Happy-path + failure-path tests pass · ✓ This document's module block updated if any documented gap was resolved via Section 15
+Standard Completion Checklist (verify before leaving any module):
+✓ APIs match TRD2 §3 exactly · ✓ Zod validation covers every field in TRD2 §4/§7 · ✓ Database writes match DatabaseDesign2 §2/§6 · ✓ Authorization matches BackendArchitectures §8 role table · ✓ Errors use the typed classes → uniform JSON shape · ✓ pino logs include society ID, user ID, route (RULES2 §5) · ✓ Happy-path + failure-path tests pass · ✓ This document's module block updated if any documented gap was resolved via Section 15
 
 Standard Git Workflow:
 
@@ -518,19 +559,19 @@ Blocking Decisions: Auth mechanism (JWT vs. session), request/response body shap
 
 4A.2 society
 
-Phase Objective: Let a new Admin create a society (address + structural layout) and let all roles read society settings — the tenant root every other table's society_id points at.
+Phase Objective: Provision a society from the Platform Super Admin control plane and let tenant roles read their own society settings — the tenant root every other table's society_id points at.
 
-Prerequisites: auth module complete; societies table migrated.
+Prerequisites: Platform auth/MFA and audit modules complete; societies, normalized structure, and society_admin_invites tables migrated.
 
-Files to Create: src/modules/society/routes.ts, validator.ts, service.ts.
+Files to Create: src/modules/platform/societies/routes.ts, validator.ts, service.ts; tenant read route remains in src/modules/society.
 
-Database Work: POST /society inserts societies + inserts society_members (role=admin, status=approved) in one Drizzle transaction — a multi-table write per RULES2 §5.
+Database Work: POST /platform/societies inserts the society, normalized structure, lifecycle history, platform audit record, and hashed founding-Admin invitation in one Drizzle transaction. The approved Admin membership is created only when the invitation is consumed.
 
-API Implementation: POST /society (Admin only), GET /society/:societyId (Admin, Resident, Guard — own society only). Validation: pincode matches ^[0-9]{6}$; structure_config must be a JSON object (BackendArchitectures §9.2).
+API Implementation: POST /platform/societies (Platform Super Admin only), founding-Admin activation endpoint, and GET /society/:societyId (Admin, Resident, Guard — own society only). Tenant POST /society is disabled after migration.
 
-Dependencies: Every subsequent module depends on a societies row existing.
+Dependencies: Every subsequent tenant module depends on an active societies row and an approved Admin membership.
 
-Testing: Positive — society + admin member created atomically; negative — invalid pincode/non-JSON structure_config rejected by validator.ts; DB verification — confirm both inserts committed or both rolled back on failure.
+Testing: Positive — provisioning and later activation complete atomically; negative — invalid structure/invite data rejected; authorization — tenant Admin cannot create a society; rollback — no partial society/structure/invite remains after failure.
 
 4A.3 onboarding-requests
 
@@ -570,19 +611,21 @@ From this point, financial-ledger, complaints, notices-polls, chat, family-manag
 
 4A.5 financial-ledger
 
-Phase Objective: Admin-only income/expense ledger, separated from bank-account administration, with maker-checker approval and immutable audit history.
+Phase Objective: Level 4.8A delivers an Admin-only income/expense ledger with immutable audit history. Level 4.8B adds optional private receipt/bill attachments. Maker-checker is deferred from MVP by the product-owner decision dated 2026-07-28.
 
-Prerequisites: user-management complete; financial_ledger_entries, attachments tables migrated.
+Prerequisites: user-management and Level 4.8A complete; financial_ledger_entries, audit_logs, and the Level 4.8B attachments metadata migration applied.
 
-Files to Create: src/modules/financial-ledger/routes.ts, validator.ts, service.ts; src/jobs/notifyLedgerEntry.ts (BullMQ job).
+Files to Create: src/modules/financial-ledger/ledger-attachment.controller.ts, ledger-attachment.service.ts, ledger-attachment.validator.ts; src/lib/object-storage.ts; src/jobs/notifyLedgerEntry.ts (BullMQ job).
 
-Database Work: financial_ledger_entries (CHECK amount > 0), attachments (polymorphic owner_type='ledger_entry', no DB FK — enforced at service layer per DatabaseDesign2 §5).
+Database Work: Level 4.8A uses financial_ledger_entries and append-only audit_logs. Level 4.8B adds storage_key, original_file_name, mime_type, size_bytes, created_at, and deleted_at to the polymorphic attachments table; file bytes are never stored in PostgreSQL.
 
-API Implementation: POST /finance/ledger, GET /finance/ledger, GET /finance/ledger/:entryId, PATCH /finance/ledger/:entryId, DELETE /finance/ledger/:entryId (soft delete). Admin only.
+Receipt Attachment (Level 4.8B): Optional JPG/PNG/PDF only, default maximum 5 MiB. The API issues a five-minute S3-compatible presigned upload URL, verifies the stored object metadata before confirming the row, and issues short-lived download URLs. Production files are private and never written to local disk.
 
-Business Logic: Ledger-entry management is separated from bank-account administration; least-privilege roles + maker-checker approval for financial changes; every edit/correction produces an immutable, versioned audit record (PRD.md §5A.II). Residents are auto-notified via BullMQ on every new entry — never synchronously.
+API Implementation: Level 4.8A — POST /finance/ledger, GET /finance/ledger, GET /finance/ledger/:entryId, PATCH /finance/ledger/:entryId, DELETE /finance/ledger/:entryId. Level 4.8B — POST /finance/ledger/:entryId/attachments/upload-url, POST /finance/ledger/:entryId/attachments/confirm, GET /finance/ledger/:entryId/attachments/:attachmentId/download-url, DELETE /finance/ledger/:entryId/attachments/:attachmentId. Admin only.
 
-Testing: Positive — new entry enqueues a notification job, does not block the response; negative — amount <= 0 rejected; edge — an edit produces a new audit row without overwriting the original entry.
+Business Logic: Every ledger create/edit/delete and attachment add/delete appends an immutable audit record. Tenant identity comes from the verified Access Token. Notification jobs carry MySociety company-logo/deep-link metadata and never expose a private receipt on the lock screen. Maker-checker is not simulated with missing fields; a future implementation must add an explicit schema/API decision, prevent self-approval, require a rejection reason, and define the single-Admin fallback.
+
+Testing: Level 4.8A regression verifies CRUD, authorization, tenant isolation, audit history, and soft-delete. Level 4.8B must reject unsupported MIME types, oversized files, cross-tenant keys, unconfirmed uploads, and deleted attachments; full upload/download verification requires a configured S3-compatible test bucket.
 
 4A.6 complaints
 
@@ -944,17 +987,17 @@ Yes
 
 Phase 4 — society
 
-Society creation + settings
+Platform society provisioning + tenant settings
 
 Section 4A.2 files
 
 6
 
-Atomic society+admin insert verified
+Provisioning/invite transaction and tenant-create rejection verified
 
 society module complete
 
-society: implement creation and settings
+society: implement platform provisioning and settings
 
 Yes
 
@@ -1016,19 +1059,19 @@ Yes
 
 Phase 4 — financial-ledger
 
-Ledger CRUD + maker-checker
+Level 4.8A Ledger CRUD + immutable audit; Level 4.8B optional receipt later; maker-checker deferred
 
 Section 4A.5 files
 
 6/day
 
-Notification job enqueue non-blocking
+Tenant/auth checks, audit append, soft delete, and notification scheduling verified
 
-Module complete
+Level 4.8A complete; 4.8B blocked by Decision #19
 
 financial-ledger: implement ledger with audit trail
 
-Yes
+Yes for 4.8A
 
 17
 
@@ -1734,13 +1777,13 @@ No / Yes
 
 2
 
-Create Society, Get Society Settings
+Create Society via /platform/societies, founding-Admin activation, Get Society Settings
 
-society
+platform/societies, society
 
 Yes
 
-auth
+platform-auth, auth
 
 2A
 
@@ -1936,13 +1979,15 @@ SECTION 8 — Frontend Implementation Order
 
 Per User-Flow-Navigation.md and PRD.md §5 role routing.
 
-Auth / Login Screen
+Platform Web: MFA Login → Create Society + Structure → Send Founding-Admin Invitation
+
+Tenant Auth / Login Screen
   ↓
 Role Selection (Admin / Resident / Guard)
   ↓
 Role-Specific Onboarding
-  ├── Admin: Society Creation (Address, Wings/Blocks/Flat structure)
-  ├── Resident: Society Selection → Flat Number → Occupancy Status (Owner/Tenant) → Pending-Approval screen
+  ├── Admin: Activate Platform Invitation → Assigned Admin Membership
+  ├── Resident: Society Selection → Unit → Occupancy Status (Owner/Tenant) → Pending-Approval screen
   └── Guard: Society Selection → Gate Assignment → Pending-Approval screen
   ↓
 Role-Specific Dashboard (post-approval)
@@ -1972,15 +2017,15 @@ Table(s)
 
 Business Rule
 
-3 roles, 3 dashboards
+3 tenant roles, 3 tenant dashboards
 
 auth, society, onboarding-requests
 
-Select Role, Create Society
+Select Role, activate Admin invitation
 
-society_members, societies
+society_members, societies, society_admin_invites
 
-Role determines dashboard/features
+Role determines dashboard/features; platform staff use a separate control plane
 
 Financial ledger, admin-only, notifies residents
 
@@ -1988,9 +2033,9 @@ financial-ledger
 
 Ledger CRUD
 
-financial_ledger_entries, attachments, notifications
+Level 4.8A: financial_ledger_entries, audit_logs; Level 4.8B: attachments
 
-Admin-only CRUD; auto-notify on new entry
+Admin-only CRUD; immutable audit; auto-notify on new entry; maker-checker deferred
 
 Payment edit/correction
 
@@ -2461,6 +2506,12 @@ DatabaseDesign2 §9
 Monitoring, rollback tooling, hosting/cloud provider, CI/CD pipeline
 
 Section 13 above
+
+19
+
+Partially resolved 2026-07-28: Level 4.8A ships Admin-only ledger CRUD, immutable audit history, soft delete, and async resident notification. Maker-checker is deferred. Optional JPG/PNG/PDF receipt upload moves to Level 4.8B until storage metadata/provider and maximum size are confirmed.
+
+Product-owner decision; TRD2 §4.5/§19
 
 SECTION 16 — AI Development Boundaries
 
